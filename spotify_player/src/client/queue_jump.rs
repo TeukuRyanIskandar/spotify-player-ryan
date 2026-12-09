@@ -1,7 +1,6 @@
 //! FORK-owned: the Queue shown on the current-playing page when playback has no Context,
 //! and Queue Jumps to its rows.
 
-use anyhow::Result;
 use rspotify::model::{CurrentUserQueue, PlayableItem, TrackId};
 
 use super::PlayerRequest;
@@ -60,6 +59,26 @@ pub fn queue_rows(queue: Option<&CurrentUserQueue>) -> Vec<QueueRow> {
         .collect()
 }
 
+/// How a queue jump sends its skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipRoute {
+    /// On this instance's integrated player, without Web API calls.
+    Local,
+    WebApi,
+}
+
+/// The route for a queue jump on the device `playback_device_id`, given the id of this
+/// instance's integrated device (`None` without a running integrated player).
+pub fn skip_route(
+    playback_device_id: Option<&str>,
+    integrated_device_id: Option<&str>,
+) -> SkipRoute {
+    match (playback_device_id, integrated_device_id) {
+        (Some(playback), Some(integrated)) if playback == integrated => SkipRoute::Local,
+        _ => SkipRoute::WebApi,
+    }
+}
+
 /// The most skips a queue jump sends over the Web API; Spotify rate-limits rapid skips.
 pub const MAX_WEB_API_SKIPS: usize = 20;
 
@@ -69,16 +88,30 @@ pub fn skips_to(row: &QueueRow) -> usize {
     row.queue_index + 1
 }
 
-/// The skips for a queue jump to `row` over the Web API. Errors, with a message for the
-/// user, when the jump needs more than [`MAX_WEB_API_SKIPS`].
-pub fn web_api_skips(row: &QueueRow) -> Result<usize> {
-    let skips = skips_to(row);
-    if skips > MAX_WEB_API_SKIPS {
-        anyhow::bail!(
-            "Cannot jump {skips} songs ahead: queue jumps are limited to {MAX_WEB_API_SKIPS}"
-        );
+/// A queue jump refused for needing more than [`MAX_WEB_API_SKIPS`] over the Web API.
+#[derive(Debug)]
+pub struct JumpRefused {
+    skips: usize,
+}
+
+impl std::fmt::Display for JumpRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Cannot jump {} songs ahead: queue jumps over the Web API are limited to {MAX_WEB_API_SKIPS}",
+            self.skips
+        )
     }
-    Ok(skips)
+}
+
+impl std::error::Error for JumpRefused {}
+
+/// Errors when a queue jump of `skips` is too long for `route`.
+pub fn check_skip_limit(route: SkipRoute, skips: usize) -> Result<(), JumpRefused> {
+    if route == SkipRoute::WebApi && skips > MAX_WEB_API_SKIPS {
+        return Err(JumpRefused { skips });
+    }
+    Ok(())
 }
 
 /// What a queue jump to a row should do.
@@ -89,8 +122,6 @@ pub enum JumpPlan {
     /// The Queue was fetched for another song than the one playing now, so its skip counts
     /// are wrong: re-fetch it instead of jumping.
     StaleQueue,
-    /// The jump is too long; the error says why.
-    Refused(anyhow::Error),
 }
 
 /// Plans a queue jump to `row` of `queue` while `playing` plays.
@@ -106,13 +137,10 @@ pub fn plan_jump(
     if !queue_is_current {
         return JumpPlan::StaleQueue;
     }
-    match web_api_skips(row) {
-        Ok(skips) => JumpPlan::Jump(PlayerRequest::SkipForward {
-            skips,
-            target: row.track.id.clone(),
-        }),
-        Err(err) => JumpPlan::Refused(err),
-    }
+    JumpPlan::Jump(PlayerRequest::SkipForward {
+        skips: skips_to(row),
+        target: row.track.id.clone(),
+    })
 }
 
 fn same_item(a: &PlayableItem, b: &PlayableItem) -> bool {
@@ -288,7 +316,7 @@ mod tests {
         let queue = queue(vec![track("a", Some("1111111111111111111111"))]);
         let rows = queue_rows(Some(&queue));
 
-        assert_eq!(web_api_skips(&rows[0]).unwrap(), 1);
+        assert_eq!(skips_to(&rows[0]), 1);
     }
 
     #[test]
@@ -300,7 +328,7 @@ mod tests {
         ]);
         let rows = queue_rows(Some(&queue));
 
-        assert_eq!(web_api_skips(&rows[0]).unwrap(), 3);
+        assert_eq!(skips_to(&rows[0]), 3);
     }
 
     fn row_at(queue_index: usize) -> QueueRow {
@@ -313,16 +341,25 @@ mod tests {
 
     #[test]
     fn web_api_jump_of_twenty_skips_is_allowed() {
-        assert_eq!(web_api_skips(&row_at(19)).unwrap(), 20);
+        let skips = skips_to(&row_at(19));
+
+        assert_eq!(skips, 20);
+        assert!(check_skip_limit(SkipRoute::WebApi, skips).is_ok());
     }
 
     #[test]
     fn web_api_jump_of_twenty_one_skips_is_refused() {
-        let err = web_api_skips(&row_at(20)).unwrap_err();
+        let err = check_skip_limit(SkipRoute::WebApi, skips_to(&row_at(20))).unwrap_err();
+
         assert_eq!(
-            format!("{err:#}"),
-            "Cannot jump 21 songs ahead: queue jumps are limited to 20"
+            err.to_string(),
+            "Cannot jump 21 songs ahead: queue jumps over the Web API are limited to 20"
         );
+    }
+
+    #[test]
+    fn local_jump_has_no_limit() {
+        assert!(check_skip_limit(SkipRoute::Local, 100).is_ok());
     }
 
     #[test]
@@ -400,19 +437,30 @@ mod tests {
     }
 
     #[test]
-    fn jump_of_more_than_twenty_skips_is_refused() {
+    fn jump_of_more_than_twenty_skips_is_still_sent() {
+        // Whether it is refused depends on the device, which the player queue checks.
         let mut items: Vec<_> = (0..20).map(|_| episode("hidden")).collect();
         items.push(track("a", Some(A_ID)));
         let queue = queue(items);
 
-        let JumpPlan::Refused(err) = jump_to_first_row(&queue, Some(&track("now", Some(NOW_ID))))
-        else {
-            panic!("expected a refusal");
-        };
-        assert_eq!(
-            format!("{err:#}"),
-            "Cannot jump 21 songs ahead: queue jumps are limited to 20"
-        );
+        assert!(matches!(
+            jump_to_first_row(&queue, Some(&track("now", Some(NOW_ID)))),
+            JumpPlan::Jump(PlayerRequest::SkipForward { skips: 21, .. })
+        ));
+    }
+
+    #[test]
+    fn jump_on_the_integrated_device_skips_locally() {
+        assert_eq!(skip_route(Some("dev-1"), Some("dev-1")), SkipRoute::Local);
+    }
+
+    #[test]
+    fn jump_on_another_device_skips_over_the_web_api() {
+        // e.g. playing on a phone while this instance's integrated client is connected.
+        assert_eq!(skip_route(Some("phone"), Some("dev-1")), SkipRoute::WebApi);
+        assert_eq!(skip_route(Some("phone"), None), SkipRoute::WebApi);
+        assert_eq!(skip_route(None, Some("dev-1")), SkipRoute::WebApi);
+        assert_eq!(skip_route(None, None), SkipRoute::WebApi);
     }
 
     #[test]

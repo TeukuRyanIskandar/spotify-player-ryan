@@ -272,8 +272,6 @@ fn handle_command_for_queue_fallback(
                 tracing::warn!("Queue jump not sent: the queue was out of date, refreshing it");
                 client_pub.send(ClientRequest::GetCurrentUserQueue)?;
             }
-            // There is no in-app message area, so the refusal goes to the log.
-            queue_jump::JumpPlan::Refused(err) => tracing::warn!("{err:#}"),
         }
         return Ok(true);
     }

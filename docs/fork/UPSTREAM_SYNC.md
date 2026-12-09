@@ -100,7 +100,10 @@ in `client/mod.rs`, the initial table state in `event/mod.rs`
 an id keep upstream's behaviour. `ChooseSelected` sends a Queue Jump as the
 `PlayerRequest::SkipForward { skips, target }` variant in `client/request.rs`, and the
 `run_player_queue` closure in `client/handlers.rs` (`start_client_handler`) passes a
-jump's `target` to `queue_jump::check_landing`.
+jump's `target` to `queue_jump::check_landing`. The fork-owned `player_queue.rs` implements
+`PlayerApi::integrated_device_id` and `skip_locally` for `AppClient` (`streaming` only) by
+reading upstream's `AppClient::stream_conn` and `spotify.session()`; if upstream renames or
+restructures those, update that impl.
 `README.md` describes `g space` and Enter-to-jump accordingly. Upstream's `CustomQueue` / `custom-queue-plans` work may take over queueing:
 on each sync, check whether it does, and if so revisit this fallback rather than keep both.
 

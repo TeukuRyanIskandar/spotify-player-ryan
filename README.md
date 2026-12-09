@@ -504,7 +504,7 @@ List of supported commands:
 | `JumpToCurrentTrackInContext`   | jump to the current track in the context                                                           | `g c`              |
 | `JumpToHighlightTrackInContext` | jump to the currently highlighted search result in the context                                     | `C-g`              |
 
-On the queue shown by `g space` when nothing has a context, `ChooseSelected` (`enter`) jumps to the selected song by skipping forward to it. Songs after it in the queue are kept. A jump can be at most 20 songs ahead; a longer one is refused and logged. If the queue shown is out of date, the jump is not sent and the queue is refreshed; press `enter` again.
+On the queue shown by `g space` when nothing has a context, `ChooseSelected` (`enter`) jumps to the selected song by skipping forward to it. Songs after it in the queue are kept. When the built-in `spotify-player` device is the active device, the jump skips locally on it and can be any length. On other devices it goes through the Spotify Web API and can be at most 20 songs ahead; a longer one is refused and logged. If the queue shown is out of date, the jump is not sent and the queue is refreshed; press `enter` again.
 
 To add or modify shortcuts, see the [keymaps section](https://github.com/aome510/spotify-player/blob/master/docs/config.md#keymaps).
 
