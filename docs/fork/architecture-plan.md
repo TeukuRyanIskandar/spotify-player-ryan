@@ -329,9 +329,11 @@ pub struct PlayerState {
     remote: Option<RemoteFetch>,            // None until the first successful fetch
     optimistic: Option<PlaybackMetadata>,   // was `buffered_playback`
 }
-struct RemoteFetch { playback: Option<CurrentPlaybackContext>, fetched_at: Instant }
+struct RemoteFetch { playback: Option<CurrentPlaybackContext>, progress: ProgressAnchor }
+/// Reset by each fetch; re-based whenever the effective `is_playing` flips.
+struct ProgressAnchor { position: Option<Duration>, at: Instant, playing: bool }
 
-pub enum RemoteUpdate { NewItem, SameItem }
+pub enum RemoteUpdate { NewItem, NotNewItem }   // new item: URI differs (name if id-less)
 
 // Writers
 /// Store a fetch; rebuild the optimistic snapshot on device or item change, or when only
@@ -345,7 +347,7 @@ pub fn reset_optimistic(&mut self);
 pub fn current_playback(&self) -> Option<CurrentPlaybackContext>; // remote + overlay + progress
 pub fn currently_playing(&self) -> Option<&PlayableItem>;
 pub fn playback_progress(&self) -> Option<Duration>;              // missing progress -> None;
-                                                                  // advances while the overlay plays
+                                                                  // anchor + time spent playing
 pub fn optimistic(&self) -> Option<&PlaybackMetadata>;
 pub fn remote_playback(&self) -> Option<&CurrentPlaybackContext>; // raw, no overlay
 pub fn awaiting_first_fetch(&self) -> bool;                       // UI loading spinner
@@ -358,7 +360,7 @@ Differences from the plan:
   nothing playing must stay distinct from "not fetched yet".
 - The optimistic-snapshot reconciliation (old `client/mod.rs` `retrieve_current_playback`
   body: item-name change detection, `needs_update`, mute/volume carry-over) moved into
-  `set_remote_playback` (now `refresh_/resync_remote_playback`);
+  `refresh_/resync_remote_playback`;
   `retrieve_current_playback` is now fetch, one call, then the new-track handling.
 - `apply_patch` became `apply_buffer_update(BufferUpdate)`, so `Clear` and the
   "drop the patch if the snapshot is gone" rule live in `PlayerState` too.
@@ -368,7 +370,8 @@ Differences from the plan:
   media control, reconnect check need the raw remote, not the overlay) and
   `awaiting_first_fetch()`.
 - `media_control.rs` no longer `expect`s a playback inside the `currently_playing()`
-  branch (`remote_playback().is_some_and(..)`; same behaviour).
+  branch; Playing/Paused and the position both come from `current_playback()` (review
+  fix 7).
 - Writers migrated (one commit each where practical): `client/mod.rs`
   `retrieve_current_playback` (refresh) and `initialize_playback` (reconnect reset);
   `client/player_queue.rs` `handle_player_request`; `streaming.rs` Playing/Paused.
@@ -376,10 +379,12 @@ Differences from the plan:
   a snapshot, patch on Some/None, `Clear`, reset, first fetch seeds the snapshot, `None`
   clears it but ends the wait, same item/device keeps it, resync/new item/device change
   rebuild it, mute restore volume kept, no mute takes the remote volume). Progress tests
-  use a private `set_remote_playback_at(.., fetched_at)` seam. "Playing without an update
+  use private `*_at(.., Instant)` seams (`set_remote_playback_at`, `set_playing_at`,
+  `apply_buffer_update_at`, `reset_optimistic_at`, `playback_progress_at`,
+  `current_playback_at`). "Playing without an update
   time" was removed: unrepresentable now. `handlers.rs` and `player_queue.rs` tests build
-  state through `set_remote_playback` (now `resync_remote_playback`); the JSON `track`
-  helper moved to `test_support`.
+  state through `resync_remote_playback`; the JSON `track` (and later `artist`) helpers
+  live in `test_support`.
 
 Review fixes (same branch, after the landed shape above):
 1. Layering: `state` no longer depends on `client`. `BufferUpdate`,
@@ -388,14 +393,29 @@ Review fixes (same branch, after the landed shape above):
    imports them from `state`, and the `client/mod.rs` re-exports are gone.
 2. `set_remote_playback(.., resync_optimistic: bool) -> bool` split into
    `refresh_remote_playback` / `resync_remote_playback`, both returning
-   `RemoteUpdate::{NewItem, SameItem}`; callers no longer need `let _ =`. Behaviour
-   unchanged.
+   `RemoteUpdate::{NewItem, SameItem}` (`SameItem` later renamed `NotNewItem`, fix 5);
+   callers no longer need `let _ =`. Behaviour unchanged.
 3. Progress drift fix: `playback_progress()` (and so `current_playback()`) advances only
-   while the effective `is_playing` (optimistic snapshot if any, else remote) is true;
-   before, an optimistic pause kept the displayed progress running until the next fetch.
+   for the time the effective `is_playing` (optimistic snapshot if any, else remote) was
+   true. Progress is a `ProgressAnchor` (position, instant, playing) that each remote
+   fetch resets; when `set_playing`, `apply_buffer_update` (patch or `Clear`),
+   `reset_optimistic` or a fetch flips the effective `is_playing`, the elapsed time is
+   folded into the position under the previous state and the instant is reset.
+   Progress = position + (playing ? elapsed since the instant : 0). A first attempt
+   (3e7ff89) applied the current state to the whole interval since the fetch, which,
+   with `playback_refresh_duration_in_ms = 0`, jumped progress forward by a long pause
+   on resume and snapped it back on a late pause.
 4. `ui/playback.rs` no longer panics when Spotify reports a playing item without a
    progress; the bar renders at 0. Its render test uses a test-only
    `config::init_default_config_for_test()`.
+5. New-item detection compares the playing item's URI, falling back to the name only
+   for id-less (local) tracks; upstream compared names, so consecutive different tracks
+   sharing a name skipped the new-track notification and cover refresh.
+   `RemoteUpdate::SameItem` is renamed `NotNewItem` (it also covers "nothing playing").
+6. `ui/playback.rs` `{genres}` looks genres up via `artists.first()` and renders
+   "no genre" for an artist-less track; upstream indexed `artists[0]` and panicked.
+7. `media_control.rs` takes Playing/Paused from `current_playback()`, the same
+   effective `is_playing` the progress uses (it read the remote `is_playing`).
 
 ### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
 
