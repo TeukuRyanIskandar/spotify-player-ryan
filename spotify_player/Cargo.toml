@@ -65,6 +65,10 @@ html-escape = "0.2.15"
 rustls = { version = "0.23.44", default-features = false, features = ["ring"] }
 unicode-bidi = "0.3.18"
 futures = "0.3.34"
+# FORK: upstream's `vergen = "=9.0.6"` pin (aome510/spotify-player#914) and its cargo-machete
+# `ignored` entry are removed here, because the patched librespot rev pins vergen itself.
+# Restoring both upstream lines is only to drop this fork delta; the build does not need them.
+
 ratatui-image = { version = "11.0.8", optional = true, default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
