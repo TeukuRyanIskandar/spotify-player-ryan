@@ -477,7 +477,7 @@ List of supported commands:
 | `BrowseUserPlaylists`           | open a popup for browsing user's playlists                                                         | `u p`              |
 | `BrowseUserFollowedArtists`     | open a popup for browsing user's followed artists                                                  | `u a`              |
 | `BrowseUserSavedAlbums`         | open a popup for browsing user's saved albums                                                      | `u A`              |
-| `CurrentlyPlayingContextPage`   | go to the currently playing context page                                                           | `g space`          |
+| `CurrentlyPlayingContextPage`   | go to the current context, or the queue when there is none                                         | `g space`          |
 | `TopTrackPage`                  | go to the user top track page                                                                      | `g t`              |
 | `RecentlyPlayedTrackPage`       | go to the user recently played track page                                                          | `g r`              |
 | `LikedTrackPage`                | go to the user liked track page                                                                    | `g y`              |

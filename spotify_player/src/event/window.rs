@@ -16,6 +16,19 @@ pub fn handle_action_for_focused_context_page(
     ui: &mut UIStateGuard,
     state: &SharedState,
 ) -> Result<bool> {
+    // FORK: upstream ignores actions without a Context id; here they act on the Queue
+    // fallback's rows. Keep while `client::queue_jump` exists.
+    if matches!(ui.current_page(), PageState::Context { id: None, .. }) {
+        let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+        let data = state.data.read();
+        return handle_action_for_selected_item(
+            action,
+            &ui.search_filtered_items(&tracks),
+            &data,
+            ui,
+            client_pub,
+        );
+    }
     let PageState::Context { id: Some(id), .. } = ui.current_page() else {
         return Ok(false);
     };
@@ -114,7 +127,9 @@ pub fn handle_command_for_focused_context_window(
 ) -> Result<bool> {
     let context_id = match ui.current_page() {
         PageState::Context { id, .. } => match id {
-            None => return Ok(false),
+            // FORK: upstream returns `Ok(false)`; here the Queue fallback's rows take the
+            // command. Keep while `client::queue_jump` exists.
+            None => return handle_command_for_queue_fallback(command, client_pub, ui, state),
             Some(id) => id,
         },
         _ => anyhow::bail!("expect a context page"),
@@ -215,6 +230,22 @@ pub fn handle_command_for_focused_context_window(
         },
         None => Ok(false),
     }
+}
+
+// FORK: upstream has no Queue fallback page; keep while `client::queue_jump` exists.
+fn handle_command_for_queue_fallback(
+    command: Command,
+    client_pub: &flume::Sender<ClientRequest>,
+    ui: &mut UIStateGuard,
+    state: &SharedState,
+) -> Result<bool> {
+    // The track table would start a new playback of the rows, replacing the Queue.
+    if matches!(command, Command::ChooseSelected | Command::PlayRandom) {
+        return Ok(true);
+    }
+    let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    let data = state.data.read();
+    handle_command_for_track_table_window(command, client_pub, None, &tracks, &data, ui, state)
 }
 
 /// Handle commands that may modify a playlist

@@ -193,8 +193,10 @@ fn handle_page_change_event(
                             ContextId::Show(_) => ContextPageUIState::new_show(),
                         });
                     }
+                    // FORK: upstream sets `None`; the Queue fallback table needs a fresh state.
+                    // Keep while `queue_jump` exists.
                     None => {
-                        *page_state = None;
+                        *page_state = Some(ContextPageUIState::new_tracks());
                     }
                 }
                 true
@@ -288,16 +290,20 @@ pub fn start_player_event_watcher(state: &SharedState, client_pub: &flume::Sende
     }
 }
 
-// FORK: fork-added tests of the local-track and id-less queue-head handling above; keep
-// while the fork owns those fallbacks.
+// FORK: fork-added tests of the local-track and id-less queue-head handling and the Queue
+// fallback page state above; keep while the fork owns those fallbacks.
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Instant};
 
-    use super::{handle_playback_change_event, ClientRequest, PlayerEventHandlerState};
+    use super::{
+        handle_page_change_event, handle_playback_change_event, ClientRequest,
+        PlayerEventHandlerState,
+    };
     use crate::state::{
         test_support::{playback_context, track},
-        AppData, PlayerState, SharedState, State, UIState,
+        AppData, ContextPageType, ContextPageUIState, PageState, PlayerState, SharedState, State,
+        UIState,
     };
 
     const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
@@ -440,5 +446,89 @@ mod tests {
             client_sub.try_recv(),
             Ok(ClientRequest::GetCurrentUserQueue)
         ));
+    }
+
+    const PLAYLIST_URI: &str = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+
+    fn current_playing_page(state: &SharedState) -> PageState {
+        state.ui.lock().current_page().clone()
+    }
+
+    fn open_current_playing_page(state: &SharedState) {
+        state.ui.lock().new_page(PageState::Context {
+            id: None,
+            context_page_type: ContextPageType::CurrentPlaying,
+            state: Some(ContextPageUIState::new_tracks()),
+        });
+    }
+
+    fn play_in_playlist(state: &SharedState) {
+        let mut playback = playback_context(
+            true,
+            Some(chrono::Duration::seconds(10)),
+            Some(track("track", Some(TRACK_ID))),
+        );
+        playback.context = Some(rspotify::model::Context {
+            uri: PLAYLIST_URI.to_string(),
+            href: String::new(),
+            external_urls: std::collections::HashMap::new(),
+            _type: rspotify::model::Type::Playlist,
+        });
+        state.player.write().resync_remote_playback(Some(playback));
+    }
+
+    fn selected_row(state: &SharedState) -> Option<usize> {
+        state.ui.lock().current_page_mut().selected()
+    }
+
+    #[test]
+    fn queue_fallback_page_switches_to_a_starting_context_with_a_fresh_table() {
+        let state = state_with(player_playing(track("track", Some(TRACK_ID)), 10));
+        open_current_playing_page(&state);
+        state.ui.lock().current_page_mut().select(3);
+        play_in_playlist(&state);
+        let (client_pub, _client_sub) = flume::unbounded();
+
+        handle_page_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
+
+        let PageState::Context {
+            id, state: page, ..
+        } = current_playing_page(&state)
+        else {
+            panic!("expected a context page");
+        };
+        assert_eq!(id.map(|id| id.uri()).as_deref(), Some(PLAYLIST_URI));
+        assert!(matches!(page, Some(ContextPageUIState::Playlist { .. })));
+        assert_eq!(selected_row(&state), None);
+    }
+
+    #[test]
+    fn context_page_falls_back_to_a_fresh_queue_table_when_the_context_ends() {
+        let state = state_with(PlayerState::default());
+        play_in_playlist(&state);
+        open_current_playing_page(&state);
+        let (client_pub, _client_sub) = flume::unbounded();
+        handle_page_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
+        state.ui.lock().current_page_mut().select(3);
+        state
+            .player
+            .write()
+            .resync_remote_playback(Some(playback_context(
+                true,
+                Some(chrono::Duration::seconds(10)),
+                Some(track("track", Some(TRACK_ID))),
+            )));
+
+        handle_page_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
+
+        let PageState::Context {
+            id, state: page, ..
+        } = current_playing_page(&state)
+        else {
+            panic!("expected a context page");
+        };
+        assert!(id.is_none());
+        assert!(matches!(page, Some(ContextPageUIState::Tracks { .. })));
+        assert_eq!(selected_row(&state), None);
     }
 }

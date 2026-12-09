@@ -308,6 +308,13 @@ pub fn render_context_page(
     ui: &mut UIStateGuard,
     rect: Rect,
 ) {
+    // FORK: upstream renders "Cannot determine the current page's context" without an id;
+    // here the page shows the Queue instead. Keep while `client::queue_jump` exists.
+    if matches!(ui.current_page(), PageState::Context { id: None, .. }) {
+        render_queue_fallback_page(is_active, frame, state, ui, rect);
+        return;
+    }
+
     // 1. Get data
     let PageState::Context {
         id,
@@ -431,6 +438,39 @@ pub fn render_context_page(
             frame.render_widget(Paragraph::new("Loading..."), rect);
         }
     }
+}
+
+// FORK: upstream has no Queue fallback page; keep while `client::queue_jump` exists.
+fn render_queue_fallback_page(
+    is_active: bool,
+    frame: &mut Frame,
+    state: &SharedState,
+    ui: &mut UIStateGuard,
+    rect: Rect,
+) {
+    let rect = construct_and_render_block(
+        crate::client::queue_jump::PAGE_TITLE,
+        &ui.theme,
+        Borders::ALL,
+        frame,
+        rect,
+    );
+    let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    if tracks.is_empty() {
+        frame.render_widget(Paragraph::new("Queue is empty"), rect);
+        return;
+    }
+    let data = state.data.read();
+    render_track_table(
+        frame,
+        rect,
+        is_active,
+        state,
+        ui.search_filtered_items(&tracks),
+        ui,
+        &data,
+        false,
+    );
 }
 
 pub fn render_library_page(

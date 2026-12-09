@@ -97,3 +97,42 @@ pub fn artist(name: &str) -> rspotify::model::SimplifiedArtist {
     serde_json::from_value(serde_json::json!({"external_urls": {}, "name": name}))
         .expect("valid artist json")
 }
+
+/// A half-hour podcast episode as the Web API returns it.
+pub fn episode(name: &str) -> rspotify::model::PlayableItem {
+    let episode = serde_json::from_value(serde_json::json!({
+        "audio_preview_url": null,
+        "description": "",
+        "duration_ms": 1_800_000,
+        "explicit": false,
+        "external_urls": {},
+        "href": "",
+        "id": "512ojhOuo1ktJprKbVcKyQ",
+        "images": [],
+        "is_externally_hosted": false,
+        "is_playable": true,
+        "language": "en",
+        "languages": ["en"],
+        "name": name,
+        "release_date": "2026-01-01",
+        "release_date_precision": "day",
+        "resume_point": null,
+        "show": {
+            "copyrights": [],
+            "description": "",
+            "explicit": false,
+            "external_urls": {},
+            "href": "",
+            "id": "38bS44xjbVVZ3No3ByF1dJ",
+            "images": [],
+            "is_externally_hosted": null,
+            "languages": ["en"],
+            "media_type": "audio",
+            "name": "show",
+            "publisher": "publisher",
+        },
+        "type": "episode",
+    }))
+    .expect("valid episode json");
+    rspotify::model::PlayableItem::Episode(episode)
+}

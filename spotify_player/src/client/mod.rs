@@ -39,6 +39,9 @@ mod player_plan;
 // FORK: runs player requests one at a time so concurrent requests don't lose updates;
 // fork-only seam, keep.
 mod player_queue;
+// FORK: the Queue rows shown on the current-playing page without a Context; fork-only
+// seam, keep.
+pub mod queue_jump;
 mod request;
 mod spotify;
 

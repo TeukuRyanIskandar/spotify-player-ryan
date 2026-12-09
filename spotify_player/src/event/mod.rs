@@ -650,7 +650,9 @@ fn handle_global_command(
             ui.new_page(PageState::Context {
                 id: None,
                 context_page_type: ContextPageType::CurrentPlaying,
-                state: None,
+                // FORK: upstream starts with `state: None`; the Queue fallback table needs a
+                // state while there is no Context. Keep while `client::queue_jump` exists.
+                state: Some(ContextPageUIState::new_tracks()),
             });
         }
         Command::BrowseUserPlaylists => {
