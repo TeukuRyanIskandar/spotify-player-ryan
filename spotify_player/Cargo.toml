@@ -65,6 +65,9 @@ html-escape = "0.2.15"
 rustls = { version = "0.23.44", default-features = false, features = ["ring"] }
 unicode-bidi = "0.3.18"
 futures = "0.3.34"
+# FORK: upstream pins `vergen = "=9.0.6"` here (aome510/spotify-player#914; also listed in
+# cargo-machete `ignored`). The patched librespot-core rev pins it itself, so the pin is
+# dropped. Restore both when reverting the `[patch.crates-io] librespot` entries.
 ratatui-image = { version = "11.0.8", optional = true, default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]

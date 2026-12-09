@@ -2,6 +2,10 @@
 members = ["spotify_player"]
 resolver = "2"
 
+# FORK: whole `[patch.crates-io]` block is fork-only. Reverting the librespot entries also
+# means reverting the `FORK:` edits in spotify_player/src/streaming.rs and restoring the
+# `vergen` pin in spotify_player/Cargo.toml; reverting rspotify-model means re-checking the
+# `FORK:` note in spotify_player/src/client/mod.rs.
 [patch.crates-io]
 # Unmerged librespot PR #1870: handle Web API `uris` plays (spotify:webapi contexts).
 # Since ~2026-11-17, `PUT /me/player/play` with `uris` sends the device a play

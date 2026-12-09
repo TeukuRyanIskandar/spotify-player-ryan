@@ -45,6 +45,9 @@ fn parse_current_playback_response(
         return Ok(None);
     }
 
+    // FORK: upstream patches a missing `item.external_ids` before deserializing; the patched
+    // rspotify-model (Cargo.toml `[patch.crates-io]`) makes the field optional instead.
+    // Restore upstream's `patch_missing_track_external_ids` if that patch is reverted.
     Ok(Some(serde_json::from_str(text)?))
 }
 

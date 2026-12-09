@@ -97,7 +97,9 @@ impl PlayerEvent {
 fn spotify_id_to_playable_id(uri: &spotify_uri::SpotifyUri) -> anyhow::Result<PlayableId<'static>> {
     match uri {
         SpotifyUri::Track { .. } => {
-            // `SpotifyUri::to_uri` returns `String` since librespot dev (patched PR #1870)
+            // FORK: `SpotifyUri::to_uri` returns `String` at the patched librespot rev (PR #1870).
+            // Revert (restore `?` here and below) together with the `[patch.crates-io] librespot`
+            // entry in Cargo.toml.
             let uri = uri.to_uri();
             Ok(TrackId::from_uri(&uri)?.into_static().into())
         }
@@ -173,6 +175,8 @@ pub async fn new_connection(
         is_group: false,
         disable_volume: false,
         volume_steps: 64,
+        // FORK: field only exists at the patched librespot rev. Revert together with the
+        // `[patch.crates-io] librespot` entry in Cargo.toml.
         emit_set_queue_events: false,
     };
 
