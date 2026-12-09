@@ -1,5 +1,6 @@
 use librespot_core::session::Session;
 use maybe_async::maybe_async;
+use reqwest::Method;
 use rspotify::{
     clients::{BaseClient, OAuthClient},
     http::{HttpClient, HttpError, Query},
@@ -253,23 +254,58 @@ impl WebApiClient {
             .any(|endpoint| url.starts_with(endpoint))
     }
 
-    fn fallback_status(error: &ClientError) -> Option<reqwest::StatusCode> {
-        match error {
-            ClientError::Http(error) => match error.as_ref() {
-                HttpError::StatusCode(response) if response.status().is_client_error() => {
-                    Some(response.status())
-                }
-                HttpError::Client(_) | HttpError::StatusCode(_) => None,
-            },
-            _ => None,
-        }
+    fn is_gateway_error(status: reqwest::StatusCode) -> bool {
+        matches!(
+            status,
+            reqwest::StatusCode::BAD_GATEWAY
+                | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                | reqwest::StatusCode::GATEWAY_TIMEOUT
+        )
     }
 
-    fn log_fallback(method: &str, url: &str, status: reqwest::StatusCode) {
+    /// Ok(status) => retry once with ncspot; Err(error) => return this error to the caller.
+    fn fallback_decision(
+        method: &Method,
+        url: &str,
+        error: ClientError,
+    ) -> Result<reqwest::StatusCode, ClientError> {
+        let ClientError::Http(http_error) = &error else {
+            return Err(error);
+        };
+        let HttpError::StatusCode(response) = http_error.as_ref() else {
+            return Err(error);
+        };
+        let status = response.status();
+
+        if Self::is_gateway_error(status) {
+            // Mutations are not idempotent, so only GETs are retried on server errors.
+            return if *method == Method::GET {
+                Ok(status)
+            } else {
+                tracing::debug!(%method, url, %status, "Not retrying mutation on server error");
+                Err(error)
+            };
+        }
+
+        if status.is_client_error() {
+            // Body-based classification of 4xx responses can go here later.
+            return Ok(status);
+        }
+
+        Err(error)
+    }
+
+    fn log_fallback(method: &Method, url: &str, status: reqwest::StatusCode) {
+        let kind = if status.is_server_error() {
+            "server_error"
+        } else {
+            "client_error"
+        };
         tracing::warn!(
-            method,
+            %method,
             url,
             %status,
+            kind,
             "Custom Spotify Web API request failed; retrying with ncspot client"
         );
     }
@@ -303,53 +339,65 @@ impl BaseClient for WebApiClient {
         }
 
         match self.primary.api_get(url, payload).await {
-            Err(error) => match (Self::fallback_status(&error), &self.fallback) {
-                (Some(status), Some(fallback)) => {
-                    Self::log_fallback("GET", url, status);
-                    fallback.api_get(url, payload).await
-                }
-                _ => Err(error),
+            Err(error) => match &self.fallback {
+                Some(fallback) => match Self::fallback_decision(&Method::GET, url, error) {
+                    Ok(status) => {
+                        Self::log_fallback(&Method::GET, url, status);
+                        fallback.api_get(url, payload).await
+                    }
+                    Err(error) => Err(error),
+                },
+                None => Err(error),
             },
-            result => result,
+            ok => ok,
         }
     }
 
     async fn api_post(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_post(url, payload).await {
-            Err(error) => match (Self::fallback_status(&error), &self.fallback) {
-                (Some(status), Some(fallback)) => {
-                    Self::log_fallback("POST", url, status);
-                    fallback.api_post(url, payload).await
-                }
-                _ => Err(error),
+            Err(error) => match &self.fallback {
+                Some(fallback) => match Self::fallback_decision(&Method::POST, url, error) {
+                    Ok(status) => {
+                        Self::log_fallback(&Method::POST, url, status);
+                        fallback.api_post(url, payload).await
+                    }
+                    Err(error) => Err(error),
+                },
+                None => Err(error),
             },
-            result => result,
+            ok => ok,
         }
     }
 
     async fn api_put(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_put(url, payload).await {
-            Err(error) => match (Self::fallback_status(&error), &self.fallback) {
-                (Some(status), Some(fallback)) => {
-                    Self::log_fallback("PUT", url, status);
-                    fallback.api_put(url, payload).await
-                }
-                _ => Err(error),
+            Err(error) => match &self.fallback {
+                Some(fallback) => match Self::fallback_decision(&Method::PUT, url, error) {
+                    Ok(status) => {
+                        Self::log_fallback(&Method::PUT, url, status);
+                        fallback.api_put(url, payload).await
+                    }
+                    Err(error) => Err(error),
+                },
+                None => Err(error),
             },
-            result => result,
+            ok => ok,
         }
     }
 
     async fn api_delete(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_delete(url, payload).await {
-            Err(error) => match (Self::fallback_status(&error), &self.fallback) {
-                (Some(status), Some(fallback)) => {
-                    Self::log_fallback("DELETE", url, status);
-                    fallback.api_delete(url, payload).await
-                }
-                _ => Err(error),
+            Err(error) => match &self.fallback {
+                Some(fallback) => match Self::fallback_decision(&Method::DELETE, url, error) {
+                    Ok(status) => {
+                        Self::log_fallback(&Method::DELETE, url, status);
+                        fallback.api_delete(url, payload).await
+                    }
+                    Err(error) => Err(error),
+                },
+                None => Err(error),
             },
-            result => result,
+            ok => ok,
         }
     }
 }
@@ -369,8 +417,11 @@ impl OAuthClient for WebApiClient {
 mod tests {
     use super::WebApiClient;
     use crate::client::middleware::SpotifyApiMiddleware;
+    use reqwest::StatusCode;
     use rspotify::{
-        clients::BaseClient, http::Query, AuthCodePkceSpotify, Config, Credentials, OAuth, Token,
+        clients::BaseClient,
+        http::{HttpError, Query},
+        AuthCodePkceSpotify, ClientError, Config, Credentials, OAuth, Token,
     };
     use std::{collections::HashSet, sync::Arc};
     use wiremock::{
@@ -426,6 +477,16 @@ mod tests {
         client_with_token(server, with_middleware, "access-token").await
     }
 
+    fn error_status(e: &ClientError) -> Option<StatusCode> {
+        match e {
+            ClientError::Http(error) => match error.as_ref() {
+                HttpError::StatusCode(response) => Some(response.status()),
+                HttpError::Client(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     #[tokio::test]
     async fn successful_primary_request_does_not_use_fallback() {
         let primary_server = MockServer::start().await;
@@ -454,8 +515,9 @@ mod tests {
         );
     }
 
+    /// Only gateway errors (502/503/504) qualify for the ncspot fallback.
     #[tokio::test]
-    async fn server_error_does_not_use_fallback() {
+    async fn internal_server_error_does_not_use_fallback() {
         let primary_server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/test"))
@@ -477,6 +539,117 @@ mod tests {
         );
 
         assert!(client.api_get("test", &Query::new()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn gateway_errors_on_get_use_fallback_once() {
+        for status in [502, 503, 504] {
+            let primary_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/test"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&primary_server)
+                .await;
+            let fallback_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/test"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("fallback"))
+                .expect(1)
+                .mount(&fallback_server)
+                .await;
+
+            let client = WebApiClient::new(
+                client(&primary_server, false).await,
+                Some(client(&fallback_server, true).await),
+            );
+
+            assert_eq!(
+                client.api_get("test", &Query::new()).await.unwrap(),
+                "fallback",
+                "status {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn service_unavailable_on_mutation_does_not_use_fallback() {
+        for http_method in ["POST", "PUT", "DELETE"] {
+            let primary_server = MockServer::start().await;
+            Mock::given(method(http_method))
+                .and(path("/v1/test"))
+                .respond_with(ResponseTemplate::new(503))
+                .expect(1)
+                .mount(&primary_server)
+                .await;
+            let fallback_server = MockServer::start().await;
+            Mock::given(method(http_method))
+                .and(path("/v1/test"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("fallback"))
+                .expect(0)
+                .mount(&fallback_server)
+                .await;
+
+            let client = WebApiClient::new(
+                client(&primary_server, false).await,
+                Some(client(&fallback_server, true).await),
+            );
+
+            let payload = serde_json::json!({ "name": "playlist" });
+            let result = match http_method {
+                "POST" => client.api_post("test", &payload).await,
+                "PUT" => client.api_put("test", &payload).await,
+                _ => client.api_delete("test", &payload).await,
+            };
+
+            assert_eq!(
+                error_status(&result.unwrap_err()),
+                Some(StatusCode::SERVICE_UNAVAILABLE),
+                "method {http_method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_service_unavailable_is_returned() {
+        let primary_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/test"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&primary_server)
+            .await;
+        let fallback_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/test"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&fallback_server)
+            .await;
+
+        let client = WebApiClient::new(
+            client(&primary_server, false).await,
+            Some(client(&fallback_server, true).await),
+        );
+
+        let error = client.api_get("test", &Query::new()).await.unwrap_err();
+        assert_eq!(error_status(&error), Some(StatusCode::SERVICE_UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn service_unavailable_without_fallback_client_is_returned() {
+        let primary_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/test"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&primary_server)
+            .await;
+
+        let client = WebApiClient::new(client(&primary_server, false).await, None);
+
+        let error = client.api_get("test", &Query::new()).await.unwrap_err();
+        assert_eq!(error_status(&error), Some(StatusCode::SERVICE_UNAVAILABLE));
     }
 
     #[tokio::test]
