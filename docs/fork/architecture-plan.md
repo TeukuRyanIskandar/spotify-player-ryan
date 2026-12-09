@@ -432,22 +432,40 @@ Review fixes (same branch, after the landed shape above):
    `update(now, f)` that runs `f` and then re-bases the anchor, so writers don't each
    have to remember the re-base.
 
-### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
+### 5b. `AppClient` surface (R7): **Deferred**
 
-Branch: `refactor/app-client-surface`
+Branch: `refactor/app-client-surface` (reset to master; nothing landed).
 
-1. Delete `impl Deref for AppClient` (`client/mod.rs:64–69`). Fix each compile error by
-   adding an explicit `AppClient` method (or using an existing one). Expect callers
-   in `cli/client.rs` (:490, :641, :681 and more) and `client/mod.rs` itself.
-2. Split `client/mod.rs` (2124 lines) into submodules of `impl AppClient` blocks:
-   - `client/playback.rs`: ~1010, 1638–1840 + `handle_player_request` executor
-   - `client/library.rs`: ~875–1000, 1291–1430
-   - `client/context.rs`: ~1440–1570
-   - `client/notify.rs`: ~1874–2000
-   - `mod.rs` keeps the struct, construction, session, `handle_request` dispatch.
-   Pure moves first (one commit), behaviour changes never in the same commit.
-3. Optional follow-up: a `trait SpotifyApi` for the explicit surface so
-   `handle_request` can be tested with a fake.
+Considered, all three parts deferred:
+1. Delete `impl Deref for AppClient` (in `client/mod.rs`, `Target = WebApiClient`) and
+   give every raw `rspotify` call an explicit `AppClient` method.
+2. Split `client/mod.rs` into `impl AppClient` submodules (playback, library, context,
+   notify), with `mod.rs` keeping the struct, construction, session and `handle_request`.
+3. A `trait SpotifyApi` over the explicit surface, so `handle_request` can run against a
+   fake.
+
+Why deferred: sync cost, with close to no benefit.
+- `client/mod.rs` has the most upstream churn of any file (24 commits since 2025-12).
+  The Deref removal was written and reviewed (about +134/−62 across `client/mod.rs` and
+  `cli/client.rs`, ~68 call sites). Then it was dropped: 12 of the last 26 upstream
+  commits to those two files touch raw-call lines it rewrites, so about half of future
+  cherry-picks would conflict. The split (2) moves every line, so it would conflict with
+  all of them.
+- Deref is not a silent-bug risk today. `AppClient` and `WebApiClient` share only three
+  method names (`search`, `track`, `current_user_followed_artists`), and each pair
+  differs in arity. Calling the wrong one does not compile, so Deref cannot quietly pick
+  the wrong method.
+- If `handle_request` tests are ever wanted, prefer small per-area traits (for example
+  the `PlayerApi` seam that `player_queue` already uses) over one large `SpotifyApi`.
+  They are cheaper to fake and do not need the Deref removal or the split first.
+
+Revisit when:
+- the fork stops cherry-picking upstream (sync cost goes away), or
+- upstream splits `client/mod.rs` or drops the `Deref` itself (then follow its shape).
+
+Possible zero-conflict middle ground, not done: a fork-only `AppClient::api_client()`
+accessor that new fork code uses instead of Deref, leaving upstream call sites
+alone. Not done because no fork code needs it yet.
 
 ---
 
@@ -514,7 +532,8 @@ Phase 5 switch, delete module + config option in one commit.
 0 hygiene ─► 1 panics ─► 2a ─┬─► 2b
                              └─► 2c ─► 3 race
                    4 fallback module (independent, any time after 0)
-3 + 4 ─► [switch to cherry-pick] ─► 5a ─► 5b ─► 6 renames/glossary/ADR
+3 + 4 ─► [switch to cherry-pick] ─► 5a (done) ─► 6 renames/glossary/ADR
+                                      5b (deferred, see 5b for revisit triggers)
 ```
 
 | Phase | Items | Effort | Pull-conflict exposure |
@@ -524,7 +543,8 @@ Phase 5 switch, delete module + config option in one commit.
 | 2 | R11, R5, R6 | M | low–medium (new files + thin call sites) |
 | 3 | R3 | M | medium (handlers.rs, cli/client.rs, main.rs) |
 | 4 | R1, R2 | S–M | lowers it |
-| 5 | R4, R7 | M–L | high: done after switching to cherry-pick |
+| 5a | R4 | M | high: done after switching to cherry-pick (**done**) |
+| 5b | R7 | M–L | high: **deferred** (sync cost, see 5b) |
 | 6 | R10, glossary, ADR | S | low (docs), medium (renames) |
 
 ---
