@@ -158,19 +158,22 @@ lists them). Leave upstream names alone, even when the glossary prefers another 
 a rename across upstream-owned lines conflicts with every later cherry-pick. The
 glossary records those as "upstream name, kept for sync".
 
-| Fork-owned module             | Responsibility                                                                     |
-| ----------------------------- | ---------------------------------------------------------------------------------- |
-| `client/player_plan.rs`       | Pure planning of a `PlayerRequest` into API calls plus an `OptimisticUpdate`       |
-| `client/player_queue.rs`      | Runs player requests one at a time against the optimistic playback                 |
-| `client/fallback_policy.rs`   | Whether a failed request is retried with the ncspot client ID (ADR 0001)           |
-| `event/key_resolver.rs`       | Pure key-sequence and count-prefix resolution                                      |
-| `state/optimistic.rs`         | `OptimisticUpdate`, `PlaybackMetadataPatch`, `MuteChange`                          |
-| `state/test_support.rs`       | Test helpers for building `State` without config or the filesystem                 |
+| Fork-owned module                  | Responsibility                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------- |
+| `client/player_plan.rs`            | Pure planning of a `PlayerRequest` into API calls plus an `OptimisticUpdate`  |
+| `client/player_queue.rs`           | Runs player requests one at a time against the optimistic playback            |
+| `client/fallback_policy.rs`        | Whether a failed request is retried with the ncspot client ID (ADR 0001)      |
+| `client/fallback_routing_tests.rs` | End-to-end tests of `WebApiClient` routing failures through `fallback_policy` |
+| `event/key_resolver.rs`            | Pure key-sequence and count-prefix resolution                                 |
+| `state/optimistic.rs`              | `OptimisticUpdate`, `PlaybackMetadataPatch`, `MuteChange`                     |
+| `state/test_support.rs`            | Test helpers for building `State` without config or the filesystem            |
 
 `state/player.rs` is upstream-owned but heavily fork-modified: `PlayerState` keeps remote
 and optimistic playback private, and writers go through its methods
 (`refresh_/resync_remote_playback`, `apply_optimistic_update`, `set_playing`,
-`reset_optimistic`).
+`reset_optimistic`). Outside tests, `PlayerState` is written by `client` (fetches and
+player requests), `event` (only `currently_playing_tracks_id`) and `streaming`
+(`set_playing`); `cli` only reads it and sends changes as `ClientRequest`s.
 
 ### Concurrency: player requests
 
