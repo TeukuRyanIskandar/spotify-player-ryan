@@ -1,12 +1,6 @@
-//! FORK: when a request made with the user's own client ID fails, decide whether to retry
-//! it once with the ncspot client ID. Fork-only module; `WebApiClient` in `spotify.rs`
-//! calls [`route`] from each `api_*` method.
-//!
-//! Policy:
-//! - 502/503/504: retry GETs only (mutations are not idempotent).
-//! - Other non-4xx errors (e.g. 500, transport errors): return them.
-//! - 4xx: retry, unless the error concerns the user's account or device on a `me/player`
-//!   endpoint (see [`decide`]), where another client ID cannot succeed.
+//! FORK-owned: when a request made with the user's own client ID fails, decide whether to
+//! retry it once with the ncspot client ID. `WebApiClient` in `spotify.rs` calls [`route`]
+//! from each `api_*` method. The policy rules are documented on [`decide`].
 
 use std::future::Future;
 
@@ -33,10 +27,10 @@ where
 {
     match call(primary).await {
         Err(error) => match fallback {
-            Some(fallback) => {
-                evaluate(&method, url, error).await?;
-                call(fallback).await
-            }
+            Some(fallback) => match evaluate(&method, url, error).await {
+                Outcome::RetryWithNcspot => call(fallback).await,
+                Outcome::Return(error) => Err(error),
+            },
             None => Err(error),
         },
         ok => ok,
@@ -62,15 +56,22 @@ enum Reason {
     PlayerCommand,
 }
 
-/// Decides whether a failed primary request may be retried with ncspot.
+/// Decides whether a failed primary request may be retried with ncspot. This is the one
+/// place the policy is described:
+///
+/// - Transport and other non-status errors: return them ([`evaluate`] handles these).
+/// - 502/503/504: fall back for GETs only (mutations are not idempotent).
+/// - Other non-4xx statuses (e.g. 500): return.
+/// - 4xx, in order:
+///   1. 401/429 fall back.
+///   2. Scope or dev-mode registration errors fall back, even with a player reason.
+///   3. `me/player` urls with a player reason or a "Player command failed" message return:
+///      the error concerns the user's account or device, so another client ID cannot
+///      succeed.
+///   4. Non-GET `me/player` urls return.
+///   5. Anything else falls back.
 ///
 /// `body` is the parsed error body; [`evaluate`] reads it for 4xx responses only.
-/// For 4xx, in order:
-/// 1. 401/429 fall back.
-/// 2. Scope or dev-mode registration errors fall back, even with a player reason.
-/// 3. `me/player` urls with a player reason or a "Player command failed" message return.
-/// 4. Non-GET `me/player` urls return.
-/// 5. Anything else falls back.
 fn decide(
     method: &Method,
     url: &str,
@@ -114,8 +115,8 @@ fn client_error_skips_fallback(
         return None;
     }
 
-    let message = body.and_then(|b| b.message.as_deref()).unwrap_or_default();
-    let reason = body.and_then(|b| b.reason.as_deref());
+    let message = body_message(body).unwrap_or_default();
+    let reason = body_reason(body);
 
     // Errors tied to the custom client ID's own scopes or dev-mode user allowlist
     // (Spotify says "the user may not be registered").
@@ -147,15 +148,25 @@ fn client_error_skips_fallback(
     None
 }
 
-/// Applies [`decide`] to a primary error: `Ok` => retry with ncspot, `Err` => return this
-/// error (for status errors, a response whose body the caller can still read).
-async fn evaluate(method: &Method, url: &str, error: ClientError) -> Result<(), ClientError> {
+/// What [`route`] does with a failed primary request.
+#[derive(Debug)]
+enum Outcome {
+    RetryWithNcspot,
+    /// Return this error to the caller. For a status error its response body is still
+    /// readable.
+    Return(ClientError),
+}
+
+/// Applies [`decide`] to a primary error.
+async fn evaluate(method: &Method, url: &str, error: ClientError) -> Outcome {
     let response = match error {
         ClientError::Http(http_error) => match *http_error {
             HttpError::StatusCode(response) => response,
-            other @ HttpError::Client(_) => return Err(ClientError::Http(Box::new(other))),
+            other @ HttpError::Client(_) => {
+                return Outcome::Return(ClientError::Http(Box::new(other)))
+            }
         },
-        other => return Err(other),
+        other => return Outcome::Return(other),
     };
     let status = response.status();
 
@@ -168,7 +179,7 @@ async fn evaluate(method: &Method, url: &str, error: ClientError) -> Result<(), 
     match decide(method, url, status, body.as_ref()) {
         FallbackDecision::Fallback => {
             log_fallback(method, url, status, body.as_ref());
-            Ok(())
+            Outcome::RetryWithNcspot
         }
         FallbackDecision::Return(reason) => {
             match reason {
@@ -180,13 +191,13 @@ async fn evaluate(method: &Method, url: &str, error: ClientError) -> Result<(), 
                     %method,
                     url,
                     %status,
-                    reason = ?body.as_ref().and_then(|b| b.reason.as_deref()),
-                    message = ?body.as_ref().and_then(|b| b.message.as_deref()),
+                    reason = ?body_reason(body.as_ref()),
+                    message = ?body_message(body.as_ref()),
                     skip = ?reason,
                     "Custom Spotify Web API request failed with a non-retryable error; not retrying with ncspot client"
                 ),
             }
-            Err(ClientError::Http(Box::new(HttpError::StatusCode(response))))
+            Outcome::Return(ClientError::Http(Box::new(HttpError::StatusCode(response))))
         }
     }
 }
@@ -202,8 +213,8 @@ fn log_fallback(method: &Method, url: &str, status: StatusCode, body: Option<&Er
         url,
         %status,
         kind,
-        reason = ?body.and_then(|b| b.reason.as_deref()),
-        message = ?body.and_then(|b| b.message.as_deref()),
+        reason = ?body_reason(body),
+        message = ?body_message(body),
         "Custom Spotify Web API request failed; retrying with ncspot client"
     );
 }
@@ -218,6 +229,14 @@ struct ErrorEnvelope {
 struct ErrorBody {
     message: Option<String>,
     reason: Option<String>,
+}
+
+fn body_reason(body: Option<&ErrorBody>) -> Option<&str> {
+    body.and_then(|b| b.reason.as_deref())
+}
+
+fn body_message(body: Option<&ErrorBody>) -> Option<&str> {
+    body.and_then(|b| b.message.as_deref())
 }
 
 /// Spotify player error reasons: on `me/player` endpoints these concern the user's account or
@@ -272,7 +291,7 @@ async fn read_error_body(response: reqwest::Response) -> (reqwest::Response, Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, evaluate, ErrorBody, FallbackDecision, Reason};
+    use super::{decide, evaluate, ErrorBody, FallbackDecision, Outcome, Reason};
     use crate::client::middleware::rebuild_response;
     use reqwest::{header::HeaderMap, Method, StatusCode, Version};
     use rspotify::{http::HttpError, ClientError};
@@ -462,38 +481,38 @@ mod tests {
 
     #[tokio::test]
     async fn evaluate_returns_non_status_errors() {
-        let error = evaluate(&Method::GET, "test", ClientError::InvalidToken)
-            .await
-            .unwrap_err();
-        assert!(matches!(error, ClientError::InvalidToken));
+        let outcome = evaluate(&Method::GET, "test", ClientError::InvalidToken).await;
+        assert!(matches!(
+            outcome,
+            Outcome::Return(ClientError::InvalidToken)
+        ));
     }
 
     #[tokio::test]
     async fn evaluate_reads_the_error_body() {
         let scope = r#"{ "error": { "status": 403, "message": "Insufficient client scope" } }"#;
-        assert!(
-            evaluate(&Method::PUT, "me/player/play", status_error(403, scope))
-                .await
-                .is_ok()
-        );
-        assert!(evaluate(&Method::GET, "test", status_error(503, ""))
-            .await
-            .is_ok());
+        assert!(matches!(
+            evaluate(&Method::PUT, "me/player/play", status_error(403, scope)).await,
+            Outcome::RetryWithNcspot
+        ));
+        assert!(matches!(
+            evaluate(&Method::GET, "test", status_error(503, "")).await,
+            Outcome::RetryWithNcspot
+        ));
     }
 
     #[tokio::test]
     async fn evaluate_returns_a_readable_response() {
         let player_error = r#"{ "error": { "status": 403,
             "message": "Player command failed: Restriction violated", "reason": "UNKNOWN" } }"#;
-        let error = evaluate(
+        let outcome = evaluate(
             &Method::PUT,
             "me/player/play",
             status_error(403, player_error),
         )
-        .await
-        .unwrap_err();
-        let ClientError::Http(http_error) = error else {
-            panic!("expected an HTTP error, got {error:?}");
+        .await;
+        let Outcome::Return(ClientError::Http(http_error)) = outcome else {
+            panic!("expected an HTTP error to return, got {outcome:?}");
         };
         let HttpError::StatusCode(response) = *http_error else {
             panic!("expected a status code error");
