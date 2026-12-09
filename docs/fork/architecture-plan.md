@@ -321,6 +321,60 @@ Branch: `refactor/player-state-api`
 - Tests: progress estimation with paused/playing, optimistic overlay precedence,
   `set_playing` without a buffer is a no-op.
 
+Landed shape (`state/player.rs`, upstream-owned, `// FORK:`-marked):
+```rust
+pub struct PlayerState {
+    pub devices, pub queue, pub currently_playing_tracks_id, pub custom_queue, // unchanged
+    remote: Option<RemoteFetch>,            // None until the first successful fetch
+    optimistic: Option<PlaybackMetadata>,   // was `buffered_playback`
+}
+struct RemoteFetch { playback: Option<CurrentPlaybackContext>, fetched_at: Instant }
+
+// Writers
+/// Stores a fetch; rebuilds the optimistic snapshot on resync, device or item change, or
+/// when only one of the two exists, carrying mute + restore volume over. Returns whether
+/// a new item started playing.
+pub fn set_remote_playback(&mut self, Option<CurrentPlaybackContext>, resync_optimistic: bool) -> bool;
+pub fn apply_buffer_update(&mut self, BufferUpdate);  // Clear, or patch if a snapshot exists
+pub fn set_playing(&mut self, bool);                  // no-op without a snapshot
+pub fn reset_optimistic(&mut self);
+// Readers
+pub fn current_playback(&self) -> Option<CurrentPlaybackContext>; // remote + overlay + progress
+pub fn currently_playing(&self) -> Option<&PlayableItem>;
+pub fn playback_progress(&self) -> Option<Duration>;              // missing progress -> None
+pub fn optimistic(&self) -> Option<&PlaybackMetadata>;
+pub fn remote_playback(&self) -> Option<&CurrentPlaybackContext>; // raw, no overlay
+pub fn awaiting_first_fetch(&self) -> bool;                       // UI loading spinner
+pub fn playing_context_id(&self) -> Option<ContextId>;            // unchanged
+```
+Differences from the plan:
+- `remote` is `Option<RemoteFetch>`, not `Option<(CurrentPlaybackContext, Instant)>`:
+  `retrieve_current_playback` stamped the time even when nothing was playing, and the
+  playback bar shows a loading spinner only until the first fetch. A fetch that found
+  nothing playing must stay distinct from "not fetched yet".
+- The optimistic-snapshot reconciliation (old `client/mod.rs` `retrieve_current_playback`
+  body: item-name change detection, `needs_update`, mute/volume carry-over) moved into
+  `set_remote_playback`; `retrieve_current_playback` is now fetch, one call, then the
+  new-track handling.
+- `apply_patch` became `apply_buffer_update(BufferUpdate)`, so `Clear` and the
+  "drop the patch if the snapshot is gone" rule live in `PlayerState` too.
+  `client` re-exports `BufferUpdate` (and, for tests, `PlaybackMetadataPatch`/`MuteChange`).
+- Extra readers the compiler asked for: `remote_playback()` (UI pages, device popup,
+  media control, reconnect check need the raw remote, not the overlay) and
+  `awaiting_first_fetch()`.
+- `media_control.rs` no longer `expect`s a playback inside the `currently_playing()`
+  branch (`remote_playback().is_some_and(..)`; same behaviour).
+- Writers migrated (one commit each where practical): `client/mod.rs`
+  `retrieve_current_playback` (refresh) and `initialize_playback` (reconnect reset);
+  `client/player_queue.rs` `handle_player_request`; `streaming.rs` Playing/Paused.
+- Tests: 15 new pure `PlayerState` tests (overlay precedence, `set_playing` with/without
+  a snapshot, patch on Some/None, `Clear`, reset, first fetch seeds the snapshot, `None`
+  clears it but ends the wait, same item/device keeps it, resync/new item/device change
+  rebuild it, mute restore volume kept, no mute takes the remote volume). Progress tests
+  use a private `set_remote_playback_at(.., fetched_at)` seam. "Playing without an update
+  time" was removed: unrepresentable now. `handlers.rs` and `player_queue.rs` tests build
+  state through `set_remote_playback`; the JSON `track` helper moved to `test_support`.
+
 ### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
 
 Branch: `refactor/app-client-surface`
