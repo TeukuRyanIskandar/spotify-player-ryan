@@ -10,13 +10,13 @@ use serde::Deserialize;
 
 use crate::client::middleware::rebuild_response;
 
-/// Runs `call` with `primary`; if it fails and [`decide`] allows it, runs `call` once more
-/// with `fallback` and returns that result. Without a `fallback` the primary error is returned.
+/// Runs `call` with `app_client`; if it fails and [`decide`] allows it, runs `call` once more
+/// with `ncspot` and returns that result. Without `ncspot` the app client error is returned.
 ///
 /// `url` is relative to the API base (e.g. `me/player/play`).
 pub(super) async fn route<'a, C, F, Fut>(
-    primary: &'a C,
-    fallback: Option<&'a C>,
+    app_client: &'a C,
+    ncspot: Option<&'a C>,
     method: Method,
     url: &str,
     call: F,
@@ -25,10 +25,10 @@ where
     F: Fn(&'a C) -> Fut,
     Fut: Future<Output = ClientResult<String>>,
 {
-    match call(primary).await {
-        Err(error) => match fallback {
-            Some(fallback) => match evaluate(&method, url, error).await {
-                Outcome::RetryWithNcspot => call(fallback).await,
+    match call(app_client).await {
+        Err(error) => match ncspot {
+            Some(ncspot) => match evaluate(&method, url, error).await {
+                Outcome::RetryWithNcspot => call(ncspot).await,
                 Outcome::Return(error) => Err(error),
             },
             None => Err(error),
@@ -43,7 +43,7 @@ enum FallbackDecision {
     Return(Reason),
 }
 
-/// Why the primary error is returned instead of retrying with ncspot.
+/// Why the app client error is returned instead of retrying with ncspot.
 #[derive(Debug, PartialEq, Eq)]
 enum Reason {
     /// 502/503/504 on a non-GET request.
@@ -56,7 +56,7 @@ enum Reason {
     PlayerCommand,
 }
 
-/// Decides whether a failed primary request may be retried with ncspot. This is the one
+/// Decides whether a failed app client request may be retried with ncspot. This is the one
 /// place the policy is described:
 ///
 /// - Transport and other non-status errors: return them ([`evaluate`] handles these).
@@ -148,7 +148,7 @@ fn client_error_skips_fallback(
     None
 }
 
-/// What [`route`] does with a failed primary request.
+/// What [`route`] does with a failed app client request.
 #[derive(Debug)]
 enum Outcome {
     RetryWithNcspot,
@@ -157,7 +157,7 @@ enum Outcome {
     Return(ClientError),
 }
 
-/// Applies [`decide`] to a primary error.
+/// Applies [`decide`] to an app client error.
 async fn evaluate(method: &Method, url: &str, error: ClientError) -> Outcome {
     let response = match error {
         ClientError::Http(http_error) => match *http_error {
