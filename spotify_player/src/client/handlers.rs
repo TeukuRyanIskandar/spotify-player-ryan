@@ -293,8 +293,8 @@ mod tests {
 
     use super::{handle_playback_change_event, ClientRequest, PlayerEventHandlerState};
     use crate::state::{
-        test_support::playback_context, AppData, PlaybackMetadata, PlayerState, SharedState, State,
-        UIState,
+        test_support::{playback_context, track},
+        AppData, PlaybackMetadata, PlayerState, SharedState, State, UIState,
     };
 
     const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
@@ -314,30 +314,6 @@ mod tests {
             last_playback_refresh: Instant::now(),
             last_queue_refresh: None,
         }
-    }
-
-    /// A track as the Web API returns it; local files have a `null` id.
-    fn track(id: Option<&str>) -> rspotify::model::PlayableItem {
-        let track = serde_json::from_value(serde_json::json!({
-            "album": {
-                "album_type": null, "artists": [], "external_urls": {}, "href": null,
-                "id": null, "images": [], "name": "album",
-            },
-            "artists": [],
-            "disc_number": 1,
-            "duration_ms": 180_000,
-            "explicit": false,
-            "external_urls": {},
-            "href": null,
-            "id": id,
-            "is_local": id.is_none(),
-            "name": "track",
-            "preview_url": null,
-            "track_number": 1,
-            "type": "track",
-        }))
-        .expect("valid track json");
-        rspotify::model::PlayableItem::Track(track)
     }
 
     fn player_playing(item: rspotify::model::PlayableItem) -> PlayerState {
@@ -360,7 +336,7 @@ mod tests {
 
     #[test]
     fn local_track_mid_play_sends_no_requests() {
-        let state = state_with(player_playing(track(None)));
+        let state = state_with(player_playing(track("track", None)));
         let (client_pub, client_sub) = flume::unbounded();
 
         handle_playback_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
@@ -370,7 +346,7 @@ mod tests {
 
     #[test]
     fn ended_local_track_refreshes_playback_once() {
-        let mut player = player_playing(track(None));
+        let mut player = player_playing(track("track", None));
         if let Some(playback) = player.playback.as_mut() {
             playback.progress = Some(chrono::Duration::seconds(180));
         }
@@ -390,9 +366,9 @@ mod tests {
 
     #[test]
     fn queue_head_without_id_triggers_queue_refresh() {
-        let mut player = player_playing(track(Some(TRACK_ID)));
+        let mut player = player_playing(track("track", Some(TRACK_ID)));
         player.queue = Some(rspotify::model::CurrentUserQueue {
-            currently_playing: Some(track(None)),
+            currently_playing: Some(track("track", None)),
             queue: vec![],
         });
         let state = state_with(player);

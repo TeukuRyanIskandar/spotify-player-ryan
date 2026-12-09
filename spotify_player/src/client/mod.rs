@@ -8,9 +8,9 @@ use crate::{
     auth::AuthConfig,
     state::{
         store_data_into_file_cache, Album, AlbumId, Artist, ArtistId, Category, Context, ContextId,
-        Device, FileCacheKey, Item, ItemId, MemoryCaches, Playback, PlaybackMetadata, Playlist,
-        PlaylistFolderItem, PlaylistId, SearchResults, SharedState, Show, ShowId, Track, TrackId,
-        UserId, TTL_CACHE_DURATION, USER_LIKED_TRACKS_URI, USER_RECENTLY_PLAYED_TRACKS_URI,
+        Device, FileCacheKey, Item, ItemId, MemoryCaches, Playback, Playlist, PlaylistFolderItem,
+        PlaylistId, SearchResults, SharedState, Show, ShowId, Track, TrackId, UserId,
+        TTL_CACHE_DURATION, USER_LIKED_TRACKS_URI, USER_RECENTLY_PLAYED_TRACKS_URI,
         USER_TOP_TRACKS_URI,
     },
 };
@@ -46,6 +46,10 @@ use serde::Deserialize;
 pub(crate) use spotify::{PkceWebApiClient, WebApiClient};
 // FORK: lets the one-shot CLI run a player request without the queue; fork-only, keep.
 pub(crate) use player_queue::execute_player_request;
+// FORK: `PlayerState` applies these to its optimistic snapshot; fork-only, keep.
+pub(crate) use player_plan::BufferUpdate;
+#[cfg(test)]
+pub(crate) use player_plan::{MuteChange, PlaybackMetadataPatch};
 
 fn parse_current_playback_response(
     text: &str,
@@ -1556,56 +1560,13 @@ impl AppClient {
         state: &SharedState,
         reset_buffered_playback: bool,
     ) -> Result<()> {
-        let new_playback = {
-            // update the playback state
-            let playback = self.current_playback2().await?;
-            let mut player = state.player.write();
-
-            let prev_item = player.currently_playing();
-
-            let prev_name = match prev_item {
-                Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
-                Some(rspotify::model::PlayableItem::Episode(episode)) => episode.name.clone(),
-                Some(rspotify::model::PlayableItem::Unknown(_)) | None => String::new(),
-            };
-
-            player.playback = playback;
-            player.playback_last_updated_time = Some(std::time::Instant::now());
-
-            let curr_item = player.currently_playing();
-
-            let curr_name = match curr_item {
-                Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
-                Some(rspotify::model::PlayableItem::Episode(episode)) => episode.name.clone(),
-                Some(rspotify::model::PlayableItem::Unknown(_)) | None => String::new(),
-            };
-
-            let new_playback = prev_name != curr_name && !curr_name.is_empty();
-            // check if we need to update the buffered playback
-            let needs_update = match (&player.buffered_playback, &player.playback) {
-                (Some(bp), Some(p)) => bp.device_id != p.device.id || new_playback,
-                (None, None) => false,
-                _ => true,
-            };
-
-            if reset_buffered_playback || needs_update {
-                player.buffered_playback = player.playback.as_ref().map(|p| {
-                    let mut playback = PlaybackMetadata::from_playback(p);
-
-                    // handle additional data from the previous buffered state
-                    // that is not available in a standard Spotify playback's state
-                    if let Some(bp) = &player.buffered_playback {
-                        if let Some(volume) = bp.mute_state {
-                            playback.volume = Some(volume);
-                        }
-                        playback.mute_state = bp.mute_state;
-                    }
-                    playback
-                });
-            }
-
-            new_playback
-        };
+        let playback = self.current_playback2().await?;
+        // FORK: `PlayerState` reconciles its optimistic snapshot (upstream did it inline
+        // here); keep while `PlayerState` owns that logic.
+        let new_playback = state
+            .player
+            .write()
+            .set_remote_playback(playback, reset_buffered_playback);
 
         if !new_playback {
             return Ok(());
