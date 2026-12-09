@@ -95,8 +95,9 @@ in `client/mod.rs`, the initial table state in `event/mod.rs`
 (`Command::CurrentlyPlayingContextPage`), the table state reset in
 `client/handlers.rs` (`handle_page_change_event`), the render branch and
 `render_queue_fallback_page` in `ui/page.rs`, and the command and action branches plus
-`handle_command_for_queue_fallback` in `event/window.rs`. `README.md` describes `g space`
-accordingly. Upstream's `CustomQueue` / `custom-queue-plans` work may take over queueing:
+`handle_command_for_queue_fallback` in `event/window.rs`, whose `ChooseSelected` sends a
+Queue Jump as the `PlayerRequest::SkipForward` variant in `client/request.rs`.
+`README.md` describes `g space` and Enter-to-jump accordingly. Upstream's `CustomQueue` / `custom-queue-plans` work may take over queueing:
 on each sync, check whether it does, and if so revisit this fallback rather than keep both.
 
 `spotify_player/src/client/mod.rs` re-fetches the queue after an add to it: the

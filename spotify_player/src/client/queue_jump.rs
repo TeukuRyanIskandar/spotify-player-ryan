@@ -1,5 +1,7 @@
-//! FORK-owned: the Queue shown on the current-playing page when playback has no Context.
+//! FORK-owned: the Queue shown on the current-playing page when playback has no Context,
+//! and Queue Jumps to its rows.
 
+use anyhow::Result;
 use rspotify::model::{CurrentUserQueue, PlayableItem};
 
 use crate::state::Track;
@@ -11,9 +13,15 @@ pub const PAGE_TITLE: &str = "Current Playing (Queue)";
 #[derive(Debug, Clone)]
 pub struct QueueRow {
     /// Position in Spotify's `queue` list, counting hidden items.
-    #[allow(dead_code)] // read by tests only until queue jumps land
     pub queue_index: usize,
     pub track: Track,
+}
+
+/// Shown as its Track, so a search filters rows exactly as it filters the page's Tracks.
+impl std::fmt::Display for QueueRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.track.fmt(f)
+    }
 }
 
 /// The upcoming Tracks of `queue`, without the one playing now. Episodes and Tracks
@@ -34,6 +42,27 @@ pub fn queue_rows(queue: Option<&CurrentUserQueue>) -> Vec<QueueRow> {
             _ => None,
         })
         .collect()
+}
+
+/// The most skips a queue jump sends over the Web API; Spotify rate-limits rapid skips.
+pub const MAX_WEB_API_SKIPS: usize = 20;
+
+/// How many skips a queue jump to `row` takes: one per queue item up to and including it,
+/// hidden items included.
+pub fn skips_to(row: &QueueRow) -> usize {
+    row.queue_index + 1
+}
+
+/// The skips for a queue jump to `row` over the Web API. Errors, with a message for the
+/// user, when the jump needs more than [`MAX_WEB_API_SKIPS`].
+pub fn web_api_skips(row: &QueueRow) -> Result<usize> {
+    let skips = skips_to(row);
+    if skips > MAX_WEB_API_SKIPS {
+        anyhow::bail!(
+            "Cannot jump {skips} songs ahead: queue jumps are limited to {MAX_WEB_API_SKIPS}"
+        );
+    }
+    Ok(skips)
 }
 
 /// The Tracks of [`queue_rows`], in the same order.
@@ -89,5 +118,64 @@ mod tests {
         ]);
 
         assert_eq!(names(&queue_rows(Some(&queue))), vec![(1, "a"), (3, "b")]);
+    }
+
+    #[test]
+    fn jumping_to_the_first_row_skips_once() {
+        let queue = queue(vec![track("a", Some("1111111111111111111111"))]);
+        let rows = queue_rows(Some(&queue));
+
+        assert_eq!(web_api_skips(&rows[0]).unwrap(), 1);
+    }
+
+    #[test]
+    fn jumping_counts_the_hidden_items_before_the_row() {
+        let queue = queue(vec![
+            episode("podcast"),
+            track("local", None),
+            track("a", Some("1111111111111111111111")),
+        ]);
+        let rows = queue_rows(Some(&queue));
+
+        assert_eq!(web_api_skips(&rows[0]).unwrap(), 3);
+    }
+
+    fn row_at(queue_index: usize) -> QueueRow {
+        let mut items: Vec<_> = (0..queue_index).map(|_| episode("hidden")).collect();
+        items.push(track("target", Some("1111111111111111111111")));
+        let rows = queue_rows(Some(&queue(items)));
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn web_api_jump_of_twenty_skips_is_allowed() {
+        assert_eq!(web_api_skips(&row_at(19)).unwrap(), 20);
+    }
+
+    #[test]
+    fn web_api_jump_of_twenty_one_skips_is_refused() {
+        let err = web_api_skips(&row_at(20)).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "Cannot jump 21 songs ahead: queue jumps are limited to 20"
+        );
+    }
+
+    #[test]
+    fn a_search_filtered_row_keeps_its_queue_index() {
+        let queue = queue(vec![
+            track("alpha", Some("1111111111111111111111")),
+            episode("podcast"),
+            track("beta", Some("2222222222222222222222")),
+        ]);
+        let rows = queue_rows(Some(&queue));
+
+        let filtered = crate::utils::filtered_items_from_query("beta", &rows);
+
+        assert_eq!(
+            names(&filtered.into_iter().cloned().collect::<Vec<_>>()),
+            vec![(2, "beta")]
+        );
     }
 }

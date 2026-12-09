@@ -376,6 +376,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skip_forward_skips_in_order_before_the_next_request() {
+        let state = state_with(Some(playing_remote()));
+        let api = RecordingApi::default();
+
+        let handled = run(
+            &api,
+            &state,
+            vec![PlayerRequest::SkipForward(3), PlayerRequest::Shuffle],
+        )
+        .await;
+
+        assert_eq!(handled, 2);
+        let calls = api.calls();
+        assert!(
+            matches!(
+                &calls[..],
+                [
+                    (PlayerApiCall::Next, Some(a)),
+                    (PlayerApiCall::Next, _),
+                    (PlayerApiCall::Next, _),
+                    (PlayerApiCall::Shuffle(true), _)
+                ] if a == "dev-1"
+            ),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_skip_stops_the_rest_of_the_jump_and_refreshes_playback() {
+        let state = state_with(Some(playing_remote()));
+        // e.g. a skip rate-limited (429) on both client IDs.
+        let api = FailsSecondCallApi::default();
+
+        let handled = run(&api, &state, vec![PlayerRequest::SkipForward(5)]).await;
+
+        assert_eq!(handled, 1);
+        assert!(matches!(
+            &api.calls.lock().unwrap()[..],
+            [PlayerApiCall::Next, PlayerApiCall::Next]
+        ));
+    }
+
+    #[tokio::test]
     async fn failed_request_does_not_stop_the_queue() {
         let state = state_with(None);
         let api = RecordingApi::default();

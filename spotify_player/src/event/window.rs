@@ -239,11 +239,27 @@ fn handle_command_for_queue_fallback(
     ui: &mut UIStateGuard,
     state: &SharedState,
 ) -> Result<bool> {
+    use crate::client::queue_jump;
+
     // The track table would start a new playback of the rows, replacing the Queue.
-    if matches!(command, Command::ChooseSelected | Command::PlayRandom) {
+    if command == Command::PlayRandom {
         return Ok(true);
     }
-    let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    if command == Command::ChooseSelected {
+        let rows = queue_jump::queue_rows(state.player.read().queue.as_ref());
+        let selected = ui.current_page_mut().selected().unwrap_or_default();
+        if let Some(row) = ui.search_filtered_items(&rows).get(selected) {
+            match queue_jump::web_api_skips(row) {
+                Ok(skips) => {
+                    client_pub.send(ClientRequest::Player(PlayerRequest::SkipForward(skips)))?;
+                }
+                // There is no in-app message area, so the refusal goes to the log.
+                Err(err) => tracing::warn!("{err:#}"),
+            }
+        }
+        return Ok(true);
+    }
+    let tracks = queue_jump::queue_tracks(state.player.read().queue.as_ref());
     let data = state.data.read();
     handle_command_for_track_table_window(command, client_pub, None, &tracks, &data, ui, state)
 }

@@ -31,7 +31,8 @@ Code name: `OptimisticUpdate` (`Clear` | `Patch(PlaybackMetadataPatch)`).
 _Avoid_: buffer update
 
 **Player Request**:
-A command to the player (next, pause, seek, volume, shuffle, transfer, start playback).
+A command to the player (next, skip forward, pause, seek, volume, shuffle, transfer, start
+playback).
 Player Requests run one at a time, each planned against the Optimistic Playback the
 previous one left.
 Code name: `PlayerRequest`.
@@ -76,6 +77,14 @@ _Avoid_: saved item, entity
 Spotify's own play queue for the current user, as fetched.
 Code name: `PlayerState::queue` (`CurrentUserQueue`, rspotify).
 _Avoid_: custom queue, up next
+
+**Queue Jump**:
+Playing a song further down the Queue by skipping forward until it plays, so the Queue
+items after it are kept. Hidden items before it (Episodes, local files) count as skips.
+Over the Web API a Queue Jump is at most 20 skips; a longer one is refused.
+Code name: `client::queue_jump` (`web_api_skips`, `MAX_WEB_API_SKIPS`), sent as
+`PlayerRequest::SkipForward`.
+_Avoid_: play from queue, queue play
 
 **Custom Queue**:
 An app-managed queue for playing a long Context in batches. Upstream work in progress:

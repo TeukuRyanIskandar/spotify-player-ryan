@@ -71,6 +71,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
     let mut patch = PlaybackMetadataPatch::default();
     let calls = match request {
         PlayerRequest::NextTrack => vec![PlayerApiCall::Next],
+        PlayerRequest::SkipForward(count) => vec![PlayerApiCall::Next; count],
         PlayerRequest::PreviousTrack => vec![PlayerApiCall::Previous],
         PlayerRequest::SeekTrack(position) => vec![PlayerApiCall::Seek(position)],
         // The guarded no-op arms must precede the combined arm below, which would otherwise
@@ -188,6 +189,29 @@ mod tests {
             assert_eq!(plan.device_id.as_deref(), Some("dev-1"));
             assert_eq!(patch(&plan), &PlaybackMetadataPatch::default());
         }
+    }
+
+    #[test]
+    fn skip_forward_plans_one_next_per_skip_on_the_current_device() {
+        let plan = plan(PlayerRequest::SkipForward(3), Some(&playing())).unwrap();
+
+        assert!(matches!(
+            plan.calls[..],
+            [
+                PlayerApiCall::Next,
+                PlayerApiCall::Next,
+                PlayerApiCall::Next
+            ]
+        ));
+        assert_eq!(plan.device_id.as_deref(), Some("dev-1"));
+        // Like `NextTrack`, it claims no playback setting changed.
+        assert_eq!(patch(&plan), &PlaybackMetadataPatch::default());
+    }
+
+    #[test]
+    fn skip_forward_needs_a_playback() {
+        let err = plan(PlayerRequest::SkipForward(2), None).unwrap_err();
+        assert_eq!(format!("{err:#}"), "no playback found");
     }
 
     #[test]
