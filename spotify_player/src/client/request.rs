@@ -14,6 +14,9 @@ pub enum PlayerRequest {
     Repeat,
     Shuffle,
     Volume(u8),
+    // FORK: relative volume, resolved against the buffered volume when the queue plans it, so
+    // repeated presses within one round trip accumulate. Keep while `player_queue` exists.
+    VolumeChange { offset: i32 },
     ToggleMute,
     TransferPlayback(String, bool),
     StartPlayback(Playback, Option<bool>),

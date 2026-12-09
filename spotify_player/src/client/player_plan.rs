@@ -122,6 +122,8 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
         PlayerRequest::NextTrack => vec![PlayerApiCall::Next],
         PlayerRequest::PreviousTrack => vec![PlayerApiCall::Previous],
         PlayerRequest::SeekTrack(position) => vec![PlayerApiCall::Seek(position)],
+        // The guarded no-op arms must precede the combined arm below, which would otherwise
+        // also toggle a `Resume` while playing or a `Pause` while paused.
         PlayerRequest::Resume if current.is_playing => vec![],
         PlayerRequest::Pause if !current.is_playing => vec![],
         PlayerRequest::Resume | PlayerRequest::Pause | PlayerRequest::ResumePause => {
@@ -145,10 +147,14 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
             patch.shuffle_state = Some(!current.shuffle_state);
             vec![PlayerApiCall::Shuffle(!current.shuffle_state)]
         }
-        PlayerRequest::Volume(volume) => {
-            patch.volume = Some(u32::from(volume));
-            patch.mute = Some(MuteChange::Unmute);
-            vec![PlayerApiCall::Volume(volume)]
+        PlayerRequest::Volume(volume) => set_volume(&mut patch, volume),
+        // An unknown volume is a no-op, as the absolute-volume callers skip sending a request
+        // when the snapshot has no volume.
+        PlayerRequest::VolumeChange { .. } if current.volume.is_none() => vec![],
+        PlayerRequest::VolumeChange { offset } => {
+            let volume = i64::from(current.volume.unwrap_or_default()) + i64::from(offset);
+            let volume = u8::try_from(volume.clamp(0, 100)).expect("clamped to 0..=100");
+            set_volume(&mut patch, volume)
         }
         PlayerRequest::ToggleMute => match current.mute_state {
             None => {
@@ -171,6 +177,13 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
         calls,
         buffer: BufferUpdate::Patch(patch),
     })
+}
+
+/// Sets an absolute volume, which also unmutes.
+fn set_volume(patch: &mut PlaybackMetadataPatch, volume: u8) -> Vec<PlayerApiCall> {
+    patch.volume = Some(u32::from(volume));
+    patch.mute = Some(MuteChange::Unmute);
+    vec![PlayerApiCall::Volume(volume)]
 }
 
 #[cfg(test)]
@@ -309,6 +322,64 @@ mod tests {
         patch(&plan).apply(&mut playback);
         assert_eq!(playback.volume, Some(70));
         assert_eq!(playback.mute_state, None);
+    }
+
+    #[test]
+    fn volume_change_offsets_the_current_volume_and_clears_mute() {
+        let muted = PlaybackMetadata {
+            mute_state: Some(40),
+            ..playing()
+        };
+        let up = plan(PlayerRequest::VolumeChange { offset: 15 }, Some(&muted)).unwrap();
+        assert!(matches!(up.calls[..], [PlayerApiCall::Volume(55)]));
+        let mut playback = muted;
+        patch(&up).apply(&mut playback);
+        assert_eq!(playback.volume, Some(55));
+        assert_eq!(playback.mute_state, None);
+
+        let down = plan(
+            PlayerRequest::VolumeChange { offset: -15 },
+            Some(&playing()),
+        )
+        .unwrap();
+        assert!(matches!(down.calls[..], [PlayerApiCall::Volume(25)]));
+    }
+
+    #[test]
+    fn volume_change_clamps_to_0_and_100() {
+        let up = plan(PlayerRequest::VolumeChange { offset: 70 }, Some(&playing())).unwrap();
+        assert!(matches!(up.calls[..], [PlayerApiCall::Volume(100)]));
+        assert_eq!(patch(&up).volume, Some(100));
+
+        let down = plan(
+            PlayerRequest::VolumeChange { offset: -41 },
+            Some(&playing()),
+        )
+        .unwrap();
+        assert!(matches!(down.calls[..], [PlayerApiCall::Volume(0)]));
+        assert_eq!(patch(&down).volume, Some(0));
+
+        let extreme = plan(
+            PlayerRequest::VolumeChange { offset: i32::MIN },
+            Some(&playing()),
+        )
+        .unwrap();
+        assert!(matches!(extreme.calls[..], [PlayerApiCall::Volume(0)]));
+    }
+
+    #[test]
+    fn volume_change_without_known_volume_is_a_no_op() {
+        let unknown_volume = PlaybackMetadata {
+            volume: None,
+            ..playing()
+        };
+        let plan = plan(
+            PlayerRequest::VolumeChange { offset: 5 },
+            Some(&unknown_volume),
+        )
+        .unwrap();
+        assert!(plan.calls.is_empty());
+        assert_eq!(patch(&plan), &PlaybackMetadataPatch::default());
     }
 
     #[test]

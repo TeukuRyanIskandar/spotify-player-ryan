@@ -130,8 +130,11 @@ async fn start_app(state: &state::SharedState) -> Result<()> {
     tokio::task::spawn({
         let client = client.clone();
         let state = state.clone();
+        // FORK: playback CLI commands go through the app's player queue; keep with
+        // `cli::start_socket`'s `client_pub` param.
+        let client_pub = client_pub.clone();
         async move {
-            cli::start_socket(&client, Some(&state), None).await;
+            cli::start_socket(&client, Some(&state), Some(&client_pub), None).await;
         }
     });
 

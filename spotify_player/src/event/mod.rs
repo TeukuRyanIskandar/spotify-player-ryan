@@ -75,21 +75,20 @@ fn handle_mouse_event(
     match event.kind {
         crossterm::event::MouseEventKind::ScrollUp if enable_scroll => {
             let step = config::get_config().app_config.volume_scroll_step;
-            if let Some(ref playback) = state.player.read().buffered_playback {
-                if let Some(volume) = playback.volume {
-                    let new_volume = std::cmp::min(volume as u8 + step, 100);
-                    client_pub.send(ClientRequest::Player(PlayerRequest::Volume(new_volume)))?;
-                }
-            }
+            // FORK: upstream sends an absolute volume computed from the snapshot, so scrolls
+            // within one round trip don't accumulate. Keep while `player_queue` exists.
+            let offset = i32::from(step);
+            client_pub.send(ClientRequest::Player(PlayerRequest::VolumeChange {
+                offset,
+            }))?;
         }
         crossterm::event::MouseEventKind::ScrollDown if enable_scroll => {
             let step = config::get_config().app_config.volume_scroll_step;
-            if let Some(ref playback) = state.player.read().buffered_playback {
-                if let Some(volume) = playback.volume {
-                    let new_volume = (volume as u8).saturating_sub(step);
-                    client_pub.send(ClientRequest::Player(PlayerRequest::Volume(new_volume)))?;
-                }
-            }
+            // FORK: see `ScrollUp` above.
+            let offset = -i32::from(step);
+            client_pub.send(ClientRequest::Player(PlayerRequest::VolumeChange {
+                offset,
+            }))?;
         }
         // a left click event
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
@@ -573,12 +572,11 @@ fn handle_global_command(
             client_pub.send(ClientRequest::Player(PlayerRequest::Shuffle))?;
         }
         Command::VolumeChange { offset } => {
-            if let Some(ref playback) = state.player.read().buffered_playback {
-                if let Some(volume) = playback.volume {
-                    let volume = std::cmp::min(volume as i32 + offset, 100_i32);
-                    client_pub.send(ClientRequest::Player(PlayerRequest::Volume(volume as u8)))?;
-                }
-            }
+            // FORK: upstream sends an absolute volume computed from the snapshot, so presses
+            // within one round trip don't accumulate. Keep while `player_queue` exists.
+            client_pub.send(ClientRequest::Player(PlayerRequest::VolumeChange {
+                offset,
+            }))?;
         }
         Command::Mute => {
             client_pub.send(ClientRequest::Player(PlayerRequest::ToggleMute))?;

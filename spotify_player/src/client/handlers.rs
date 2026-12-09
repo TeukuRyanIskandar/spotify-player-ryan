@@ -26,7 +26,31 @@ pub async fn start_client_handler(
     client: &super::AppClient,
     client_sub: &flume::Receiver<ClientRequest>,
 ) {
+    // FORK: player requests read-modify-write `buffered_playback`, so they run one at a time
+    // in `player_queue` instead of each in its own task. Keep unless upstream serializes them.
+    let (player_pub, player_sub) = flume::unbounded();
+    tokio::task::spawn({
+        let state = state.clone();
+        let client = client.clone();
+        async move {
+            super::player_queue::run_player_queue(&client, &state, &player_sub, || {
+                client.update_playback_non_blocking(&state);
+            })
+            .await;
+        }
+    });
+
     while let Ok(request) = client_sub.recv_async().await {
+        // FORK: see `player_pub` above.
+        let request = match request {
+            ClientRequest::Player(request) => {
+                if player_pub.send(request).is_err() {
+                    tracing::error!("Player request queue has stopped");
+                }
+                continue;
+            }
+            request => request,
+        };
         let state = state.clone();
         let client = client.clone();
         let span = tracing::info_span!("client_request", request = ?request);

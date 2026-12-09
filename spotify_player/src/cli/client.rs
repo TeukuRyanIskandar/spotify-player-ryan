@@ -13,7 +13,7 @@ use tracing::Instrument;
 
 use crate::{
     cli::Request,
-    client::{AppClient, PlayerRequest},
+    client::{AppClient, ClientRequest, PlayerRequest},
     config::{self, get_cache_folder_path},
     state::{
         AlbumId, ArtistId, Context, ContextId, Id, PlayableId, Playback, PlaybackMetadata,
@@ -30,9 +30,12 @@ use super::{
     Response, Serialize, MAX_REQUEST_SIZE,
 };
 
+// FORK: `client_pub` (the running app's request channel, `None` for the one-shot CLI) lets
+// playback commands join the app's serialized player queue; keep while `player_queue` exists.
 pub async fn start_socket(
     client: &AppClient,
     state: Option<&SharedState>,
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     socket: Option<tokio::net::UdpSocket>,
 ) {
     let socket = if let Some(s) = socket {
@@ -77,7 +80,10 @@ pub async fn start_socket(
                 let span = tracing::info_span!("socket_request", request = ?request, dest_addr = ?dest_addr);
 
                 async {
-                    let response = match handle_socket_request(client, state, request).await {
+                    // FORK: upstream matches on the call directly; bound first to pass `client_pub`
+                    // (see `start_socket`) without re-indenting the match. Keep with `client_pub`.
+                    let result = handle_socket_request(client, state, client_pub, request).await;
+                    let response = match result {
                         Err(err) => {
                             tracing::error!("Failed to handle socket request: {err:#}");
                             let msg = format!("Bad request: {err:#}");
@@ -132,6 +138,8 @@ async fn current_playback(
 async fn handle_socket_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    // FORK: see `start_socket`; keep with `client_pub` there.
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     request: super::Request,
 ) -> Result<Vec<u8>> {
     match request {
@@ -140,7 +148,8 @@ async fn handle_socket_request(
             handle_get_item_request(client, item_type, id_or_name).await
         }
         Request::Playback(command) => {
-            handle_playback_request(client, state, command).await?;
+            // FORK: upstream passes no `client_pub` (see `start_socket`); keep with it.
+            handle_playback_request(client, state, client_pub, command).await?;
             Ok(Vec::new())
         }
         Request::Connect(data) => {
@@ -347,6 +356,8 @@ async fn handle_search_request(client: &AppClient, query: String) -> Result<Vec<
 async fn handle_playback_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    // FORK: see `start_socket`; keep with `client_pub` there.
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     command: Command,
 ) -> Result<()> {
     let playback = if let Some(state) = state {
@@ -427,17 +438,20 @@ async fn handle_playback_request(
         Command::Shuffle => PlayerRequest::Shuffle,
         Command::Repeat => PlayerRequest::Repeat,
         Command::Volume { percent, is_offset } => {
-            let volume = playback
+            // FORK: upstream binds the volume and sends `--offset` as an absolute volume computed
+            // from the snapshot; the check stays for its errors. Keep while `player_queue` exists.
+            playback
                 .as_ref()
                 .context("no active playback found!")?
                 .volume
                 .context("playback has no volume!")?;
-            let percent = if is_offset {
-                std::cmp::max(0, (volume as i8) + percent)
+            if is_offset {
+                PlayerRequest::VolumeChange {
+                    offset: i32::from(percent),
+                }
             } else {
-                percent
-            };
-            PlayerRequest::Volume(percent.try_into()?)
+                PlayerRequest::Volume(percent.try_into()?)
+            }
         }
         Command::Seek(position_offset_ms) => {
             // Playback's progress cannot be computed trivially without knowing the `playback` variable in
@@ -455,33 +469,17 @@ async fn handle_playback_request(
         }
     };
 
-    if let Some(state) = state {
-        // A non-null application's state indicates there is a running application instance.
-        // To reduce the latency of the CLI command, the player request is handled asynchronously
-        // knowing that the application will outlive the asynchronous task.
-        tokio::task::spawn({
-            let client = client.clone();
-            let state = state.clone();
-            async move {
-                match client.handle_player_request(player_request, playback).await {
-                    Ok(playback) => {
-                        // update application's states
-                        state.player.write().buffered_playback = playback;
-                        client.update_playback_non_blocking(&state);
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            "Failed to handle a player request for playback CLI command: {err:#}"
-                        );
-                    }
-                }
-            }
-        });
+    // FORK: upstream spawns `AppClient::handle_player_request` and overwrites
+    // `buffered_playback` when `state` is set, else awaits it. Keep while `player_queue` exists.
+    if let Some(client_pub) = client_pub {
+        // A running application instance handles the request asynchronously, in order with
+        // its other player requests, to keep the CLI command's latency low.
+        client_pub
+            .send(ClientRequest::Player(player_request))
+            .context("send player request to the application")?;
     } else {
-        // Handles the player request synchronously
-        client
-            .handle_player_request(player_request, playback)
-            .await?;
+        // Handles the player request synchronously; there is no buffered playback to update.
+        crate::client::execute_player_request(client, player_request, playback.as_ref()).await?;
     }
     Ok(())
 }
