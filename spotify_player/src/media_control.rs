@@ -24,13 +24,16 @@ fn update_control_metadata(
     match player.currently_playing() {
         None => {}
         Some(item) => {
-            let progress = player
-                .playback_progress()
-                .and_then(|p| Some(MediaPosition(p.to_std().ok()?)));
+            // FORK: upstream `expect`s the playback and reads the remote `is_playing`; here
+            // Playing/Paused and the position both come from `current_playback`, i.e. the
+            // effective (optimistic) play state the progress estimate uses. Keep while
+            // `PlayerState` owns the optimistic overlay.
+            let playback = player.current_playback();
+            let progress = playback
+                .as_ref()
+                .and_then(|p| Some(MediaPosition(p.progress?.to_std().ok()?)));
 
-            // FORK: `PlayerState` accessor (fields private since Phase 5a); `currently_playing`
-            // being `Some` implies a remote playback, so upstream's `expect` is gone. Keep.
-            if player.remote_playback().is_some_and(|p| p.is_playing) {
+            if playback.as_ref().is_some_and(|p| p.is_playing) {
                 controls.set_playback(MediaPlayback::Playing { progress })?;
             } else {
                 controls.set_playback(MediaPlayback::Paused { progress })?;

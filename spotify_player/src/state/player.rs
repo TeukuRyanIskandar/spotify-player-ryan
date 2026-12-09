@@ -79,10 +79,11 @@ impl ProgressAnchor {
 }
 
 impl PlayerState {
-    /// Stores a freshly fetched remote playback (`None`: nothing is playing), keeping the
-    /// optimistic snapshot unless it is stale: the device or the playing item changed, or
-    /// only one of the two exists. A stale snapshot is rebuilt from the remote one; a mute
-    /// (and the volume it restores) survives the rebuild, since Spotify doesn't report it.
+    /// Stores a freshly fetched remote playback (`None`: nothing is playing) and reports
+    /// whether a new item started. The optimistic snapshot is kept unless it no longer
+    /// matches the remote device or item, in which case it is rebuilt from the remote one;
+    /// a mute (and the volume it restores) survives the rebuild, since Spotify doesn't
+    /// report it.
     pub fn refresh_remote_playback(
         &mut self,
         playback: Option<rspotify::model::CurrentPlaybackContext>,
@@ -721,14 +722,20 @@ mod tests {
         assert_eq!(optimistic.device_id.as_deref(), Some("other"));
     }
 
-    #[test]
-    fn resync_keeps_mute_and_shows_the_volume_to_restore() {
+    /// A synced player muted optimistically, with 50% as the volume to restore.
+    fn muted_player() -> PlayerState {
         let mut player = synced_player();
         player.apply_buffer_update(patch(PlaybackMetadataPatch {
             volume: Some(0),
             mute: Some(MuteChange::Mute { restore_volume: 50 }),
             ..PlaybackMetadataPatch::default()
         }));
+        player
+    }
+
+    #[test]
+    fn resync_keeps_mute_and_shows_the_volume_to_restore() {
+        let mut player = muted_player();
         let mut muted = playing("song");
         muted.device.volume_percent = Some(0);
 
@@ -741,12 +748,7 @@ mod tests {
 
     #[test]
     fn stale_rebuild_keeps_mute_without_a_resync() {
-        let mut player = synced_player();
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
-            volume: Some(0),
-            mute: Some(MuteChange::Mute { restore_volume: 50 }),
-            ..PlaybackMetadataPatch::default()
-        }));
+        let mut player = muted_player();
         let mut muted_on_other_device = playing("song");
         muted_on_other_device.device.id = Some("other".to_string());
         muted_on_other_device.device.volume_percent = Some(0);

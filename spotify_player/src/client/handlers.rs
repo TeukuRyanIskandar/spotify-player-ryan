@@ -288,6 +288,8 @@ pub fn start_player_event_watcher(state: &SharedState, client_pub: &flume::Sende
     }
 }
 
+// FORK: fork-added tests of the local-track and id-less queue-head handling above; keep
+// while the fork owns those fallbacks.
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Instant};
