@@ -5,6 +5,9 @@ mod model;
 mod optimistic;
 mod player;
 mod queue;
+// FORK: orders Queue fetches so an older one never overwrites a newer one; fork-only
+// module, keep.
+mod queue_fetch;
 // FORK: test-only constructors and fixtures; fork-only seam, keep.
 #[cfg(test)]
 pub mod test_support;
@@ -20,6 +23,8 @@ pub use optimistic::*;
 pub use player::*;
 #[allow(unused_imports)]
 pub use queue::*;
+// FORK: see `mod queue_fetch` above.
+pub use queue_fetch::*;
 pub use ui::*;
 
 use crate::config;

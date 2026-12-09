@@ -372,9 +372,9 @@ impl AppClient {
     async fn refresh_queue_after_add(&self, state: &SharedState) {
         // A fetch straight after the add can still return the old queue.
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        match self.current_user_queue().await {
-            Ok(queue) => state.player.write().queue = Some(queue),
-            Err(err) => tracing::warn!("Failed to refresh the queue after adding to it: {err:#}"),
+        let fetch = async { Ok(self.current_user_queue().await?) };
+        if let Err(err) = crate::state::fetch_queue(&state.player, fetch).await {
+            tracing::warn!("Failed to refresh the queue after adding to it: {err:#}");
         }
     }
 
@@ -560,7 +560,7 @@ impl AppClient {
 
             ClientRequest::AddPlayableToQueue(playable_id) => {
                 self.add_item_to_queue(playable_id, None).await?;
-                // FORK: upstream leaves the queue stale until the next song change. Revert
+                // FORK: upstream leaves the queue stale until another Playable starts. Revert
                 // if upstream re-fetches the queue after an add.
                 self.refresh_queue_after_add(state).await;
             }
@@ -599,8 +599,10 @@ impl AppClient {
                 self.delete_from_library(state, id).await?;
             }
             ClientRequest::GetCurrentUserQueue => {
-                let queue = self.current_user_queue().await?;
-                state.player.write().queue = Some(queue);
+                // FORK: upstream stores the fetched queue unconditionally, so a slow fetch can
+                // overwrite a newer one. Keep while `state::queue_fetch` exists.
+                let fetch = async { Ok(self.current_user_queue().await?) };
+                crate::state::fetch_queue(&state.player, fetch).await?;
             }
             ClientRequest::ReorderPlaylistItems {
                 playlist_id,

@@ -168,6 +168,7 @@ glossary records those as "upstream name, kept for sync".
 | `client/queue_jump.rs`             | The Queue rows the current-playing page shows when playback has no Context    |
 | `event/key_resolver.rs`            | Pure key-sequence and count-prefix resolution                                 |
 | `state/optimistic.rs`              | `OptimisticUpdate`, `PlaybackMetadataPatch`, `MuteChange`                     |
+| `state/queue_fetch.rs`             | Stores fetched Queues so an older fetch never overwrites a newer one          |
 | `state/test_support.rs`            | Test helpers for building `State` without config or the filesystem            |
 
 `state/player.rs` is upstream-owned but heavily fork-modified: `PlayerState` keeps remote

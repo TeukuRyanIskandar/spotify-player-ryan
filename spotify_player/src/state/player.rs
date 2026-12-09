@@ -23,6 +23,9 @@ pub struct PlayerState {
     local_play_state_at: Option<std::time::Instant>,
 
     pub queue: Option<rspotify::model::CurrentUserQueue>,
+    // FORK: upstream stores every fetched queue as it arrives; this drops a fetch that
+    // finished after a later one (fork-owned `state::queue_fetch`). Keep while it exists.
+    pub queue_fetches: super::queue_fetch::QueueFetchOrder,
 
     /// The currently playing Tracks context (for contexts not tracked by Spotify's playback, e.g. liked/top tracks)
     pub currently_playing_tracks_id: Option<TracksId>,
