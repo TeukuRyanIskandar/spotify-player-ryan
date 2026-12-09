@@ -351,9 +351,8 @@ impl AppClient {
         }
     }
 
-    // FORK: upstream's `handle_player_request` is replaced by `player_plan::plan` plus
-    // `player_queue` (which also holds `AppClient`'s `PlayerApi` impl). Keep while player
-    // requests go through `player_queue`.
+    // FORK: upstream defines `AppClient::handle_player_request` here; removed in favour of
+    // `player_queue`. Keep removed while player requests go through `player_queue`.
 
     /// Handle a client request
     pub(crate) async fn handle_request(

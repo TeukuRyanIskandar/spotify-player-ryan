@@ -80,15 +80,17 @@ pub async fn start_socket(
                 let span = tracing::info_span!("socket_request", request = ?request, dest_addr = ?dest_addr);
 
                 async {
-                    let response =
-                        match handle_socket_request(client, state, client_pub, request).await {
-                            Err(err) => {
-                                tracing::error!("Failed to handle socket request: {err:#}");
-                                let msg = format!("Bad request: {err:#}");
-                                Response::Err(msg.into_bytes())
-                            }
-                            Ok(data) => Response::Ok(data),
-                        };
+                    // FORK: upstream matches on the call directly; bound first to pass `client_pub`
+                    // (see `start_socket`) without re-indenting the match. Keep with `client_pub`.
+                    let result = handle_socket_request(client, state, client_pub, request).await;
+                    let response = match result {
+                        Err(err) => {
+                            tracing::error!("Failed to handle socket request: {err:#}");
+                            let msg = format!("Bad request: {err:#}");
+                            Response::Err(msg.into_bytes())
+                        }
+                        Ok(data) => Response::Ok(data),
+                    };
                     send_response(response, &socket, dest_addr)
                         .await
                         .unwrap_or_default();
@@ -136,6 +138,7 @@ async fn current_playback(
 async fn handle_socket_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    // FORK: see `start_socket`; keep with `client_pub` there.
     client_pub: Option<&flume::Sender<ClientRequest>>,
     request: super::Request,
 ) -> Result<Vec<u8>> {
@@ -145,6 +148,7 @@ async fn handle_socket_request(
             handle_get_item_request(client, item_type, id_or_name).await
         }
         Request::Playback(command) => {
+            // FORK: upstream passes no `client_pub` (see `start_socket`); keep with it.
             handle_playback_request(client, state, client_pub, command).await?;
             Ok(Vec::new())
         }
@@ -352,6 +356,7 @@ async fn handle_search_request(client: &AppClient, query: String) -> Result<Vec<
 async fn handle_playback_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    // FORK: see `start_socket`; keep with `client_pub` there.
     client_pub: Option<&flume::Sender<ClientRequest>>,
     command: Command,
 ) -> Result<()> {
@@ -464,6 +469,8 @@ async fn handle_playback_request(
         }
     };
 
+    // FORK: upstream spawns `AppClient::handle_player_request` and overwrites
+    // `buffered_playback` when `state` is set, else awaits it. Keep while `player_queue` exists.
     if let Some(client_pub) = client_pub {
         // A running application instance handles the request asynchronously, in order with
         // its other player requests, to keep the CLI command's latency low.

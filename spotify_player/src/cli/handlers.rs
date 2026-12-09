@@ -169,6 +169,7 @@ fn try_connect_to_client(socket: &UdpSocket, configs: &config::Configs) -> Resul
             let client_socket = rt.block_on(tokio::net::UdpSocket::bind(("127.0.0.1", port)))?;
 
             // spawn a thread to handle the CLI request
+            // FORK: the extra `None` is `start_socket`'s `client_pub`; keep with that parameter.
             std::thread::spawn(move || {
                 rt.block_on(start_socket(&client, None, None, Some(client_socket)));
             });
