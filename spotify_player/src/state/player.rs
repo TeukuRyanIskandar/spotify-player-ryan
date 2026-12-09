@@ -554,6 +554,48 @@ mod tests {
     }
 
     #[test]
+    fn stale_rebuild_keeps_mute_without_a_resync() {
+        let mut player = synced_player();
+        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+            volume: Some(0),
+            mute: Some(MuteChange::Mute { restore_volume: 50 }),
+            ..PlaybackMetadataPatch::default()
+        }));
+        let mut muted_on_other_device = playing("song");
+        muted_on_other_device.device.id = Some("other".to_string());
+        muted_on_other_device.device.volume_percent = Some(0);
+
+        player.refresh_remote_playback(Some(muted_on_other_device));
+
+        let optimistic = player.optimistic().expect("optimistic");
+        assert_eq!(optimistic.device_id.as_deref(), Some("other"));
+        assert_eq!(optimistic.mute_state, Some(50));
+        assert_eq!(optimistic.volume, Some(50));
+    }
+
+    #[test]
+    fn next_track_with_the_same_name_is_not_a_new_item() {
+        // Upstream behaviour: a new item is detected by name, so consecutive tracks that
+        // share a name (different ids) count as the same item.
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback_context(
+            true,
+            Some(stored_progress()),
+            Some(track("song", Some("0000000000000000000001"))),
+        )));
+        player.set_playing(false);
+
+        let update = player.refresh_remote_playback(Some(playback_context(
+            true,
+            Some(stored_progress()),
+            Some(track("song", Some("0000000000000000000002"))),
+        )));
+
+        assert_eq!(update, RemoteUpdate::SameItem);
+        assert!(!player.optimistic().expect("optimistic").is_playing);
+    }
+
+    #[test]
     fn resync_without_mute_takes_the_remote_volume() {
         let mut player = synced_player();
         player.apply_buffer_update(patch(PlaybackMetadataPatch {
