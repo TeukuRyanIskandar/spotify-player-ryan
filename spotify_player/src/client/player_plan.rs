@@ -148,14 +148,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
             vec![PlayerApiCall::Shuffle(!current.shuffle_state)]
         }
         PlayerRequest::Volume(volume) => set_volume(&mut patch, volume),
-        // An unknown volume is a no-op, as the absolute-volume callers skip sending a request
-        // when the snapshot has no volume.
-        PlayerRequest::VolumeChange { .. } if current.volume.is_none() => vec![],
-        PlayerRequest::VolumeChange { offset } => {
-            let volume = i64::from(current.volume.unwrap_or_default()) + i64::from(offset);
-            let volume = u8::try_from(volume.clamp(0, 100)).expect("clamped to 0..=100");
-            set_volume(&mut patch, volume)
-        }
+        PlayerRequest::VolumeChange { offset } => change_volume(&mut patch, current.volume, offset),
         PlayerRequest::ToggleMute => match current.mute_state {
             None => {
                 patch.mute = Some(MuteChange::Mute {
@@ -177,6 +170,20 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
         calls,
         buffer: BufferUpdate::Patch(patch),
     })
+}
+
+/// Offsets `volume` by `offset`, clamped to 0..=100, which also unmutes. An unknown
+/// volume plans no call: there is nothing to offset from.
+fn change_volume(
+    patch: &mut PlaybackMetadataPatch,
+    volume: Option<u32>,
+    offset: i32,
+) -> Vec<PlayerApiCall> {
+    let Some(volume) = volume else {
+        return vec![];
+    };
+    let volume = (i64::from(volume) + i64::from(offset)).clamp(0, 100);
+    set_volume(patch, u8::try_from(volume).expect("clamped to 0..=100"))
 }
 
 /// Sets an absolute volume, which also unmutes.

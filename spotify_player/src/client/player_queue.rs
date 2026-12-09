@@ -60,7 +60,8 @@ pub async fn execute_player_request<A: PlayerApi>(
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after
-/// each request that succeeds. Failures and panics are logged and the queue moves on.
+/// each request that succeeds or panics. Failures and panics are logged and the queue
+/// moves on.
 pub async fn run_player_queue<A: PlayerApi>(
     api: &A,
     state: &SharedState,
@@ -81,6 +82,8 @@ pub async fn run_player_queue<A: PlayerApi>(
             Ok(Err(err)) => tracing::error!("Failed to handle player request: {err:#}"),
             Err(panic) => {
                 tracing::error!("Player request panicked: {}", panic_message(panic.as_ref()));
+                // The panic may have come after an API call took effect, so resync the buffer.
+                on_handled();
             }
         }
     }
@@ -341,7 +344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panicking_request_does_not_stop_the_queue() {
+    async fn panicking_request_refreshes_playback_and_does_not_stop_the_queue() {
         let state = state_with(Some(playing()));
         let api = RecordingApi::with_hook(|call| {
             if matches!(call, PlayerApiCall::Next) {
@@ -356,7 +359,8 @@ mod tests {
         )
         .await;
 
-        assert_eq!(handled, 1);
+        // The panicked request still refreshes playback: its API call may have run.
+        assert_eq!(handled, 2);
         assert!(matches!(
             &api.calls()[..],
             [(PlayerApiCall::Shuffle(true), _)]
