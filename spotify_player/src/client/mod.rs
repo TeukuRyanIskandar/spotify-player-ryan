@@ -1773,12 +1773,17 @@ impl AppClient {
 
         let filename = (match curr_item {
             rspotify::model::PlayableItem::Track(ref track) => {
+                let album_id = track
+                    .album
+                    .id
+                    .as_ref()
+                    .ok_or(anyhow::anyhow!("missing album id"))?;
                 format!(
                     "{}-{}-cover-{}.jpg",
                     track.album.name,
                     track.album.artists.first().unwrap().name,
                     // first 6 characters of the album's id
-                    &track.album.id.as_ref().unwrap().id()[..6]
+                    &album_id.id()[..6]
                 )
             }
             #[allow(deprecated)]
