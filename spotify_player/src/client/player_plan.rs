@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn transfer_clears_the_optimistic_playback_and_needs_no_playback() {
+    fn transfer_plans_without_a_current_playback_and_clears_the_optimistic_playback() {
         let request = PlayerRequest::TransferPlayback("dev-2".to_string(), true);
         let plan = plan(request, None).unwrap();
         assert!(matches!(

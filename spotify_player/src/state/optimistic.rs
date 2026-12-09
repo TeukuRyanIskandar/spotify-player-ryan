@@ -48,10 +48,10 @@ impl PlaybackMetadataPatch {
     }
 }
 
-/// What to do with `PlayerState`'s optimistic snapshot once the calls succeed.
+/// What to do with `PlayerState`'s optimistic playback once the calls succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptimisticUpdate {
-    /// The request invalidates the optimistic snapshot; wait for the next refresh.
+    /// The request invalidates the optimistic playback; wait for the next refresh.
     Clear,
     Patch(PlaybackMetadataPatch),
 }

@@ -71,8 +71,9 @@ pub async fn run_player_queue<A: PlayerApi>(
     while let Ok(request) = requests.recv_async().await {
         let span = tracing::info_span!("player_request", request = ?request);
         // A panic is caught here rather than by spawning a task per request, because each
-        // request must finish before the next one plans against the optimistic playback. No lock is held
-        // across an API call, so a panic cannot leave the optimistic snapshot half-written.
+        // request must finish before the next one plans against the optimistic playback. No
+        // lock is held across an API call, so a panic cannot leave the optimistic playback
+        // half-written.
         let handled = AssertUnwindSafe(handle_player_request(api, state, request))
             .catch_unwind()
             .instrument(span)
@@ -184,7 +185,7 @@ mod tests {
         remote
     }
 
-    /// The optimistic snapshot a state built from `playing_remote()` starts with.
+    /// The optimistic playback a state built from `playing_remote()` starts with.
     fn playing() -> PlaybackMetadata {
         PlaybackMetadata::from_playback(&playing_remote())
     }
