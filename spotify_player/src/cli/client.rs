@@ -13,7 +13,7 @@ use tracing::Instrument;
 
 use crate::{
     cli::Request,
-    client::{AppClient, PlayerRequest},
+    client::{AppClient, ClientRequest, PlayerRequest},
     config::{self, get_cache_folder_path},
     state::{
         AlbumId, ArtistId, Context, ContextId, Id, PlayableId, Playback, PlaybackMetadata,
@@ -30,9 +30,12 @@ use super::{
     Response, Serialize, MAX_REQUEST_SIZE,
 };
 
+// FORK: `client_pub` (the running app's request channel, `None` for the one-shot CLI) lets
+// playback commands join the app's serialized player queue; keep while `player_queue` exists.
 pub async fn start_socket(
     client: &AppClient,
     state: Option<&SharedState>,
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     socket: Option<tokio::net::UdpSocket>,
 ) {
     let socket = if let Some(s) = socket {
@@ -77,14 +80,15 @@ pub async fn start_socket(
                 let span = tracing::info_span!("socket_request", request = ?request, dest_addr = ?dest_addr);
 
                 async {
-                    let response = match handle_socket_request(client, state, request).await {
-                        Err(err) => {
-                            tracing::error!("Failed to handle socket request: {err:#}");
-                            let msg = format!("Bad request: {err:#}");
-                            Response::Err(msg.into_bytes())
-                        }
-                        Ok(data) => Response::Ok(data),
-                    };
+                    let response =
+                        match handle_socket_request(client, state, client_pub, request).await {
+                            Err(err) => {
+                                tracing::error!("Failed to handle socket request: {err:#}");
+                                let msg = format!("Bad request: {err:#}");
+                                Response::Err(msg.into_bytes())
+                            }
+                            Ok(data) => Response::Ok(data),
+                        };
                     send_response(response, &socket, dest_addr)
                         .await
                         .unwrap_or_default();
@@ -132,6 +136,7 @@ async fn current_playback(
 async fn handle_socket_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     request: super::Request,
 ) -> Result<Vec<u8>> {
     match request {
@@ -140,7 +145,7 @@ async fn handle_socket_request(
             handle_get_item_request(client, item_type, id_or_name).await
         }
         Request::Playback(command) => {
-            handle_playback_request(client, state, command).await?;
+            handle_playback_request(client, state, client_pub, command).await?;
             Ok(Vec::new())
         }
         Request::Connect(data) => {
@@ -347,6 +352,7 @@ async fn handle_search_request(client: &AppClient, query: String) -> Result<Vec<
 async fn handle_playback_request(
     client: &AppClient,
     state: Option<&SharedState>,
+    client_pub: Option<&flume::Sender<ClientRequest>>,
     command: Command,
 ) -> Result<()> {
     let playback = if let Some(state) = state {
@@ -455,33 +461,15 @@ async fn handle_playback_request(
         }
     };
 
-    if let Some(state) = state {
-        // A non-null application's state indicates there is a running application instance.
-        // To reduce the latency of the CLI command, the player request is handled asynchronously
-        // knowing that the application will outlive the asynchronous task.
-        tokio::task::spawn({
-            let client = client.clone();
-            let state = state.clone();
-            async move {
-                match client.handle_player_request(player_request, playback).await {
-                    Ok(playback) => {
-                        // update application's states
-                        state.player.write().buffered_playback = playback;
-                        client.update_playback_non_blocking(&state);
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            "Failed to handle a player request for playback CLI command: {err:#}"
-                        );
-                    }
-                }
-            }
-        });
+    if let Some(client_pub) = client_pub {
+        // A running application instance handles the request asynchronously, in order with
+        // its other player requests, to keep the CLI command's latency low.
+        client_pub
+            .send(ClientRequest::Player(player_request))
+            .context("send player request to the application")?;
     } else {
-        // Handles the player request synchronously
-        client
-            .handle_player_request(player_request, playback)
-            .await?;
+        // Handles the player request synchronously; there is no buffered playback to update.
+        crate::client::execute_player_request(client, player_request, playback.as_ref()).await?;
     }
     Ok(())
 }

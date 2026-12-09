@@ -29,8 +29,11 @@ use rspotify::{http::Query, prelude::*};
 
 mod handlers;
 mod middleware;
-// FORK: pure player-request planning used by `handle_player_request`; fork-only seam, keep.
+// FORK: pure player-request planning used by `player_queue`; fork-only seam, keep.
 mod player_plan;
+// FORK: runs player requests one at a time so concurrent requests don't lose updates;
+// fork-only seam, keep.
+mod player_queue;
 mod request;
 mod spotify;
 
@@ -39,6 +42,8 @@ use middleware::SpotifyApiMiddleware;
 pub use request::*;
 use serde::Deserialize;
 pub(crate) use spotify::{PkceWebApiClient, WebApiClient};
+// FORK: lets the one-shot CLI run a player request without the queue; fork-only, keep.
+pub(crate) use player_queue::execute_player_request;
 
 fn parse_current_playback_response(
     text: &str,
@@ -346,55 +351,9 @@ impl AppClient {
         }
     }
 
-    /// Handle a player request, return a new playback metadata on success
-    // FORK: the request logic lives in the pure `player_plan::plan` so it can be unit-tested;
-    // this only executes the planned calls. Fork-only seam, keep.
-    pub async fn handle_player_request(
-        &self,
-        request: PlayerRequest,
-        playback: Option<PlaybackMetadata>,
-    ) -> Result<Option<PlaybackMetadata>> {
-        let plan = player_plan::plan(request, playback.as_ref())?;
-        for call in plan.calls {
-            self.execute_player_call(call, plan.device_id.as_deref())
-                .await?;
-        }
-        Ok(match plan.buffer {
-            player_plan::BufferUpdate::Clear => None,
-            player_plan::BufferUpdate::Patch(patch) => playback.map(|mut playback| {
-                patch.apply(&mut playback);
-                playback
-            }),
-        })
-    }
-
-    // FORK: executor for `player_plan::PlayerApiCall`; fork-only seam, keep.
-    async fn execute_player_call(
-        &self,
-        call: player_plan::PlayerApiCall,
-        device_id: Option<&str>,
-    ) -> Result<()> {
-        use player_plan::PlayerApiCall;
-        match call {
-            PlayerApiCall::Next => self.next_track(device_id).await?,
-            PlayerApiCall::Previous => self.previous_track(device_id).await?,
-            PlayerApiCall::Resume => self.resume_playback(device_id, None).await?,
-            PlayerApiCall::Pause => self.pause_playback(device_id).await?,
-            PlayerApiCall::Seek(position) => self.seek_track(position, device_id).await?,
-            PlayerApiCall::Repeat(state) => self.repeat(state, device_id).await?,
-            PlayerApiCall::Shuffle(state) => self.shuffle(state, device_id).await?,
-            PlayerApiCall::Volume(volume) => self.volume(volume, device_id).await?,
-            PlayerApiCall::Transfer {
-                device_id,
-                force_play,
-            } => {
-                self.transfer_playback(&device_id, Some(force_play)).await?;
-                tracing::info!("Transferred playback to device with id={}", device_id);
-            }
-            PlayerApiCall::Start(playback) => self.start_playback(playback, device_id).await?,
-        }
-        Ok(())
-    }
+    // FORK: upstream's `handle_player_request` is replaced by `player_plan::plan` plus
+    // `player_queue` (which also holds `AppClient`'s `PlayerApi` impl). Keep while player
+    // requests go through `player_queue`.
 
     /// Handle a client request
     pub(crate) async fn handle_request(
@@ -438,11 +397,10 @@ impl AppClient {
                 let user = self.current_user().await?;
                 state.data.write().user_data.user = Some(user);
             }
-            ClientRequest::Player(request) => {
-                let playback = state.player.read().buffered_playback.clone();
-                let playback = self.handle_player_request(request, playback).await?;
-                state.player.write().buffered_playback = playback;
-                self.update_playback_non_blocking(state);
+            // FORK: `start_client_handler` routes player requests to `player_queue` so they
+            // run one at a time; keep while that routing exists.
+            ClientRequest::Player(_) => {
+                anyhow::bail!("player requests must go through `player_queue`")
             }
             ClientRequest::GetCurrentPlayback => {
                 self.retrieve_current_playback(state, true).await?;

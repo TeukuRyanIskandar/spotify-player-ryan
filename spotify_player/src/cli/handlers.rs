@@ -170,7 +170,7 @@ fn try_connect_to_client(socket: &UdpSocket, configs: &config::Configs) -> Resul
 
             // spawn a thread to handle the CLI request
             std::thread::spawn(move || {
-                rt.block_on(start_socket(&client, None, Some(client_socket)));
+                rt.block_on(start_socket(&client, None, None, Some(client_socket)));
             });
         } else {
             return Err(err.into());
