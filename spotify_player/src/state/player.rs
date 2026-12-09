@@ -18,6 +18,8 @@ pub struct PlayerState {
     /// Playback metadata updated ahead of Spotify to speed up feedback.
     // Related issue: https://github.com/aome510/spotify-player/issues/109
     optimistic: Option<PlaybackMetadata>,
+    /// When the optimistic `is_playing` was last set locally; `None` if it came from a fetch.
+    local_play_state_at: Option<std::time::Instant>,
 
     pub queue: Option<rspotify::model::CurrentUserQueue>,
 
@@ -29,6 +31,10 @@ pub struct PlayerState {
     /// started playback from a track-table context.
     pub custom_queue: Option<CustomQueue>,
 }
+
+/// How long a local play/pause outranks a fetch that disagrees: Spotify's state can lag a
+/// just-sent command, and `update_playback_non_blocking` refetches 1s and 3s after it.
+const LOCAL_PLAY_STATE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 // FORK: `RemoteUpdate` and `RemoteFetch` back the private playback fields above; keep with them.
 /// Whether a remote playback refresh started a new item.
@@ -80,10 +86,10 @@ impl ProgressAnchor {
 
 impl PlayerState {
     /// Stores a freshly fetched remote playback (`None`: nothing is playing) and reports
-    /// whether a new item started. The optimistic snapshot is kept unless it no longer
-    /// matches the remote device or item, in which case it is rebuilt from the remote one;
-    /// a mute (and the volume it restores) survives the rebuild, since Spotify doesn't
-    /// report it.
+    /// whether a new item started. The optimistic snapshot is rebuilt from it on a device or
+    /// item change (a mute and its restore volume survive, since Spotify doesn't report
+    /// them); otherwise it is kept, but takes the remote `is_playing` unless a local
+    /// play/pause is younger than [`LOCAL_PLAY_STATE_GRACE`].
     pub fn refresh_remote_playback(
         &mut self,
         playback: Option<rspotify::model::CurrentPlaybackContext>,
@@ -137,7 +143,9 @@ impl PlayerState {
                 }
                 playback
             });
+            self.local_play_state_at = None;
         }
+        self.adopt_remote_play_state_unless_fresh(fetched_at);
         self.rebase_progress(fetched_at);
         update
     }
@@ -150,10 +158,16 @@ impl PlayerState {
 
     fn apply_buffer_update_at(&mut self, update: BufferUpdate, now: std::time::Instant) {
         match update {
-            BufferUpdate::Clear => self.optimistic = None,
+            BufferUpdate::Clear => {
+                self.optimistic = None;
+                self.local_play_state_at = None;
+            }
             BufferUpdate::Patch(patch) => {
                 if let Some(playback) = self.optimistic.as_mut() {
                     patch.apply(playback);
+                    if patch.is_playing.is_some() {
+                        self.local_play_state_at = Some(now);
+                    }
                 }
             }
         }
@@ -170,6 +184,7 @@ impl PlayerState {
     fn set_playing_at(&mut self, is_playing: bool, now: std::time::Instant) {
         if let Some(playback) = self.optimistic.as_mut() {
             playback.is_playing = is_playing;
+            self.local_play_state_at = Some(now);
         }
         self.rebase_progress(now);
     }
@@ -181,7 +196,24 @@ impl PlayerState {
 
     fn reset_optimistic_at(&mut self, now: std::time::Instant) {
         self.optimistic = None;
+        self.local_play_state_at = None;
         self.rebase_progress(now);
+    }
+
+    /// Takes the remote `is_playing` into the optimistic snapshot unless a local play/pause
+    /// is younger than [`LOCAL_PLAY_STATE_GRACE`] (the fetch may predate it).
+    fn adopt_remote_play_state_unless_fresh(&mut self, now: std::time::Instant) {
+        let fresh = self
+            .local_play_state_at
+            .is_some_and(|at| now.saturating_duration_since(at) < LOCAL_PLAY_STATE_GRACE);
+        if fresh {
+            return;
+        }
+        let remote_playing = self.remote_playback().map(|p| p.is_playing);
+        if let (Some(remote_playing), Some(optimistic)) = (remote_playing, self.optimistic.as_mut())
+        {
+            optimistic.is_playing = remote_playing;
+        }
     }
 
     /// Whether playback is advancing: the optimistic `is_playing` if any, else the remote one.
@@ -538,6 +570,115 @@ mod tests {
             progress_at(&player, refetched_at + secs(2)),
             Some(progress_secs(42))
         );
+    }
+
+    /// Refreshes `player` at `at` with the same item and device, `is_playing` at `progress`.
+    fn refresh_at(player: &mut PlayerState, is_playing: bool, progress: i64, at: Instant) {
+        player.set_remote_playback_at(
+            Some(playback_context(
+                is_playing,
+                Some(progress_secs(progress)),
+                None,
+            )),
+            false,
+            at,
+        );
+    }
+
+    fn effective_is_playing_at(player: &PlayerState, now: Instant) -> bool {
+        player
+            .current_playback_at(now)
+            .expect("playback")
+            .is_playing
+    }
+
+    #[test]
+    fn external_pause_is_adopted_without_a_local_change() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+
+        refresh_at(&mut player, false, 15, fetched_at + secs(5));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(65)),
+            Some(progress_secs(15))
+        );
+        assert!(!effective_is_playing_at(&player, fetched_at + secs(65)));
+    }
+
+    #[test]
+    fn external_pause_is_adopted_once_the_local_change_is_past_the_grace_window() {
+        let fetched_at = Instant::now();
+        let mut player = player(false, Some(stored_progress()), fetched_at);
+        player.apply_buffer_update_at(
+            patch(PlaybackMetadataPatch {
+                is_playing: Some(true),
+                ..PlaybackMetadataPatch::default()
+            }),
+            fetched_at,
+        );
+        refresh_at(&mut player, true, 11, fetched_at + secs(1));
+
+        // Paused from another device; each refresh re-anchors at the paused position.
+        refresh_at(&mut player, false, 20, fetched_at + secs(30));
+        refresh_at(&mut player, false, 20, fetched_at + secs(35));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(90)),
+            Some(progress_secs(20))
+        );
+        assert!(!effective_is_playing_at(&player, fetched_at + secs(90)));
+    }
+
+    #[test]
+    fn fresh_local_pause_survives_a_lagging_refresh() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+        player.apply_buffer_update_at(
+            patch(PlaybackMetadataPatch {
+                is_playing: Some(false),
+                ..PlaybackMetadataPatch::default()
+            }),
+            fetched_at + secs(10),
+        );
+
+        refresh_at(&mut player, true, 21, fetched_at + secs(11));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(71)),
+            Some(progress_secs(21))
+        );
+        assert!(!effective_is_playing_at(&player, fetched_at + secs(71)));
+    }
+
+    #[test]
+    fn integrated_player_play_state_wins_within_the_grace_window() {
+        let fetched_at = Instant::now();
+        let mut player = player(false, Some(stored_progress()), fetched_at);
+        player.set_playing_at(true, fetched_at + secs(10));
+
+        refresh_at(&mut player, false, 10, fetched_at + secs(11));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(15)),
+            Some(progress_secs(14))
+        );
+        assert!(effective_is_playing_at(&player, fetched_at + secs(15)));
+    }
+
+    #[test]
+    fn remote_play_state_wins_once_a_local_change_is_past_the_grace_window() {
+        let fetched_at = Instant::now();
+        let mut player = player(false, Some(stored_progress()), fetched_at);
+        player.set_playing_at(true, fetched_at + secs(10));
+
+        refresh_at(&mut player, false, 10, fetched_at + secs(13));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(20)),
+            Some(progress_secs(10))
+        );
+        assert!(!effective_is_playing_at(&player, fetched_at + secs(20)));
     }
 
     fn playing(name: &str) -> rspotify::model::CurrentPlaybackContext {
