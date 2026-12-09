@@ -132,10 +132,9 @@ pub fn render_playback_window(
                 }
             };
 
-            let progress = std::cmp::min(
-                player.playback_progress().expect("non-empty playback"),
-                duration,
-            );
+            // FORK: upstream panics when Spotify reports a playing item without progress;
+            // render it at 0 instead. Keep unless upstream handles the missing progress.
+            let progress = std::cmp::min(player.playback_progress().unwrap_or_default(), duration);
             render_playback_progress_bar(frame, ui, progress, duration, progress_bar_rect);
             #[cfg(feature = "streaming")]
             if let Some(vis_r) = vis_rect {
@@ -488,5 +487,50 @@ fn split_rect_for_playback_window(state: &SharedState, rect: Rect) -> (Rect, Rec
 
             (chunks[1], chunks[0])
         }
+    }
+}
+
+// FORK: fork-added render tests; keep while the fork owns the progress fallback above.
+#[cfg(test)]
+mod tests {
+    use crate::state::test_support::{playback_context, track};
+    use crate::state::{AppData, PlayerState, State, UIState};
+
+    #[test]
+    fn playing_item_without_progress_renders_zero_progress() {
+        crate::config::init_default_config_for_test();
+        // The default playback format's `{genres}` indexes the first artist.
+        let mut item = track("song", None);
+        if let rspotify::model::PlayableItem::Track(track) = &mut item {
+            track.artists.push(
+                serde_json::from_value(serde_json::json!({"external_urls": {}, "name": "artist"}))
+                    .expect("valid artist json"),
+            );
+        }
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback_context(true, None, Some(item))));
+        let state = std::sync::Arc::new(State::for_test(
+            UIState::default(),
+            player,
+            AppData::empty(),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).expect("terminal");
+
+        terminal
+            .draw(|frame| {
+                let mut ui = state.ui.lock();
+                super::render_playback_window(frame, &state, &mut ui, frame.area());
+            })
+            .expect("draw");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("0:00/3:00"), "{rendered}");
     }
 }
