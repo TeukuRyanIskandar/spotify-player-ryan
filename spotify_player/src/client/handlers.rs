@@ -385,6 +385,28 @@ mod tests {
         );
     }
 
+    /// Pins the `else if !playback_ended` reset of `ended_playable_uri`: without it, an item
+    /// that ends, plays again (e.g. repeat-one) and ends again keeps its end key and its
+    /// second end is never refreshed.
+    #[test]
+    fn same_track_ending_again_after_playing_refreshes_playback_again() {
+        let state = state_with(player_playing(track("track", Some(TRACK_ID)), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+        let mut play = |progress_secs| {
+            *state.player.write() = player_playing(track("track", Some(TRACK_ID)), progress_secs);
+            handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+            client_sub
+                .drain()
+                .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+                .count()
+        };
+
+        assert_eq!(play(180), 1, "ended");
+        assert_eq!(play(90), 0, "playing again mid-way");
+        assert_eq!(play(180), 1, "ended again");
+    }
+
     #[test]
     fn spotify_track_ending_right_after_ended_local_track_refreshes_playback() {
         let state = state_with(player_playing(track("local", None), 180));
