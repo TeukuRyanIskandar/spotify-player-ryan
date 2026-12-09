@@ -1727,21 +1727,17 @@ impl AppClient {
 
         // retrieve current artist for genres if not in cache
         let curr_artist = match &curr_item {
+            // FORK: upstream indexes `artists[0]` and panics on artist-less tracks;
+            // keep unless upstream handles them.
             rspotify::model::PlayableItem::Track(full_track) => {
-                let cached = state
-                    .data
-                    .read()
-                    .caches
-                    .genres
-                    .contains_key(&full_track.artists[0].name);
-
-                if cached {
-                    None
-                } else {
-                    match &full_track.artists[0].id {
-                        Some(id) => self.artist(id.clone()).await.ok(),
-                        None => None,
-                    }
+                let uncached_artist_id = full_track
+                    .artists
+                    .first()
+                    .filter(|a| !state.data.read().caches.genres.contains_key(&a.name))
+                    .and_then(|a| a.id.clone());
+                match uncached_artist_id {
+                    Some(id) => self.artist(id).await.ok(),
+                    None => None,
                 }
             }
             rspotify::model::PlayableItem::Episode(_)
@@ -1772,16 +1768,15 @@ impl AppClient {
         };
 
         let filename = (match curr_item {
+            // FORK: upstream unwraps the album id and first album artist, panicking on local
+            // files; keep unless upstream handles id-less or artist-less albums.
             rspotify::model::PlayableItem::Track(ref track) => {
-                let album_id = track
-                    .album
-                    .id
-                    .as_ref()
-                    .ok_or(anyhow::anyhow!("missing album id"))?;
+                let album_id = track.album.id.as_ref().context("missing album id")?;
+                let album_artist = track.album.artists.first().map_or("", |a| a.name.as_str());
                 format!(
                     "{}-{}-cover-{}.jpg",
                     track.album.name,
-                    track.album.artists.first().unwrap().name,
+                    album_artist,
                     // first 6 characters of the album's id
                     &album_id.id()[..6]
                 )
