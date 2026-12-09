@@ -26,7 +26,8 @@ pub fn render_playback_window(
     let rect = construct_and_render_block("Playback", &ui.theme, Borders::ALL, frame, rect);
 
     let player = state.player.read();
-    if let Some(ref playback) = player.playback {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if let Some(playback) = player.remote_playback() {
         if let Some(item) = &playback.item {
             // Carve off the visualization rows here, inside the active-playback
             // branch, so the full rect is used when there is nothing playing.
@@ -115,7 +116,8 @@ pub fn render_playback_window(
                 }
             };
 
-            if let Some(ref playback) = player.buffered_playback {
+            // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+            if let Some(playback) = player.optimistic() {
                 let playback_text = construct_playback_text(ui, state, item, playback);
                 let playback_desc = Paragraph::new(playback_text);
                 frame.render_widget(playback_desc, metadata_rect);
@@ -150,7 +152,8 @@ pub fn render_playback_window(
         ui.last_cover_image_render_info = ImageRenderInfo::default();
     }
 
-    if player.playback_last_updated_time.is_none() {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if player.awaiting_first_fetch() {
         // Still waiting for the first successful playback fetch — show animated loading indicator
         const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let frame_idx = (std::time::SystemTime::now()

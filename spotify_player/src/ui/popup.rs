@@ -90,8 +90,9 @@ pub fn render_popup(
             PopupState::DeviceList { .. } => {
                 let player = state.player.read();
 
-                let current_device_id = match player.playback {
-                    Some(ref playback) => playback.device.id.as_deref().unwrap_or_default(),
+                // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                let current_device_id = match player.remote_playback() {
+                    Some(playback) => playback.device.id.as_deref().unwrap_or_default(),
                     None => "",
                 };
                 let items = player

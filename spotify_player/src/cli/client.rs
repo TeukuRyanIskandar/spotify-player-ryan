@@ -361,7 +361,8 @@ async fn handle_playback_request(
     command: Command,
 ) -> Result<()> {
     let playback = if let Some(state) = state {
-        state.player.read().buffered_playback.clone()
+        // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+        state.player.read().optimistic().cloned()
     } else {
         let playback = client.current_playback2().await?;
         playback.as_ref().map(PlaybackMetadata::from_playback)

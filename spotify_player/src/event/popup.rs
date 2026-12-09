@@ -301,7 +301,8 @@ pub fn handle_key_sequence_for_popup(
                 player.devices.len(),
                 |_, _| {},
                 |ui: &mut UIStateGuard, id: usize| -> Result<()> {
-                    let is_playing = player.playback.as_ref().is_some_and(|p| p.is_playing);
+                    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                    let is_playing = player.remote_playback().is_some_and(|p| p.is_playing);
                     client_pub.send(ClientRequest::Player(PlayerRequest::TransferPlayback(
                         player.devices[id].id.clone(),
                         is_playing,

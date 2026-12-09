@@ -9,11 +9,14 @@ use crate::client::BufferUpdate;
 pub struct PlayerState {
     pub devices: Vec<Device>,
 
-    pub playback: Option<rspotify::model::CurrentPlaybackContext>,
-    pub playback_last_updated_time: Option<std::time::Instant>,
+    // FORK: upstream exposes `playback`, `playback_last_updated_time` and `buffered_playback`
+    // as public fields; the fork keeps them private behind the methods below (architecture
+    // plan Phase 5a). Keep while the fork owns `PlayerState`'s playback interface.
+    /// The last successful remote fetch; `None` until the first one.
+    remote: Option<RemoteFetch>,
     /// A buffered state to speedup the feedback of playback metadata update to user
     // Related issue: https://github.com/aome510/spotify-player/issues/109
-    pub buffered_playback: Option<PlaybackMetadata>,
+    optimistic: Option<PlaybackMetadata>,
 
     pub queue: Option<rspotify::model::CurrentUserQueue>,
 
@@ -24,6 +27,14 @@ pub struct PlayerState {
     /// Active when the integrated librespot player is streaming and the user
     /// started playback from a track-table context.
     pub custom_queue: Option<CustomQueue>,
+}
+
+/// A remote playback fetch; the timestamp is the base for progress estimation.
+#[derive(Debug)]
+struct RemoteFetch {
+    /// `None` when nothing is playing.
+    playback: Option<rspotify::model::CurrentPlaybackContext>,
+    fetched_at: std::time::Instant,
 }
 
 impl PlayerState {
@@ -48,19 +59,21 @@ impl PlayerState {
         fetched_at: std::time::Instant,
     ) -> bool {
         let prev_name = item_name(self.currently_playing());
-        self.playback = playback;
-        self.playback_last_updated_time = Some(fetched_at);
+        self.remote = Some(RemoteFetch {
+            playback,
+            fetched_at,
+        });
         let curr_name = item_name(self.currently_playing());
         let new_item = prev_name != curr_name && !curr_name.is_empty();
 
-        let stale = match (&self.buffered_playback, &self.playback) {
+        let stale = match (&self.optimistic, self.remote_playback()) {
             (Some(bp), Some(p)) => bp.device_id != p.device.id || new_item,
             (None, None) => false,
             _ => true,
         };
         if resync_optimistic || stale {
-            let previous = self.buffered_playback.take();
-            self.buffered_playback = self.playback.as_ref().map(|p| {
+            let previous = self.optimistic.take();
+            self.optimistic = self.remote_playback().map(|p| {
                 let mut playback = PlaybackMetadata::from_playback(p);
                 if let Some(previous) = previous {
                     if let Some(volume) = previous.mute_state {
@@ -78,9 +91,9 @@ impl PlayerState {
     /// when there is no snapshot (e.g. it was cleared while the request was in flight).
     pub fn apply_buffer_update(&mut self, update: BufferUpdate) {
         match update {
-            BufferUpdate::Clear => self.buffered_playback = None,
+            BufferUpdate::Clear => self.optimistic = None,
             BufferUpdate::Patch(patch) => {
-                if let Some(playback) = self.buffered_playback.as_mut() {
+                if let Some(playback) = self.optimistic.as_mut() {
                     patch.apply(playback);
                 }
             }
@@ -88,31 +101,32 @@ impl PlayerState {
     }
 
     /// Records a play/pause reported by the integrated player; a no-op without a snapshot.
+    #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
     pub fn set_playing(&mut self, is_playing: bool) {
-        if let Some(playback) = self.buffered_playback.as_mut() {
+        if let Some(playback) = self.optimistic.as_mut() {
             playback.is_playing = is_playing;
         }
     }
 
     /// Drops the optimistic snapshot until the next remote playback rebuilds it.
     pub fn reset_optimistic(&mut self) {
-        self.buffered_playback = None;
+        self.optimistic = None;
     }
 
     /// The optimistic playback metadata, updated ahead of Spotify to speed up feedback.
     // Related issue: https://github.com/aome510/spotify-player/issues/109
     pub fn optimistic(&self) -> Option<&PlaybackMetadata> {
-        self.buffered_playback.as_ref()
+        self.optimistic.as_ref()
     }
 
     /// The playback as last fetched from Spotify, without the optimistic overlay.
     pub fn remote_playback(&self) -> Option<&rspotify::model::CurrentPlaybackContext> {
-        self.playback.as_ref()
+        self.remote.as_ref()?.playback.as_ref()
     }
 
-    /// Whether a remote playback fetch has succeeded yet (even one with nothing playing).
-    pub fn playback_fetched(&self) -> bool {
-        self.playback_last_updated_time.is_some()
+    /// Whether no remote playback fetch has succeeded yet (one with nothing playing counts).
+    pub fn awaiting_first_fetch(&self) -> bool {
+        self.remote.is_none()
     }
 
     /// Get the current playback
@@ -121,13 +135,11 @@ impl PlayerState {
     /// Because playback metadata stored inside the player state is buffered,
     /// the returned playback is estimated based on the available data.
     pub fn current_playback(&self) -> Option<rspotify::model::CurrentPlaybackContext> {
-        let mut playback = self.playback.clone()?;
+        let mut playback = self.remote_playback()?.clone();
+        playback.progress = self.playback_progress();
 
-        let elapsed = self.elapsed_since_playback_update(playback.is_playing);
-        playback.progress = playback.progress.map(|d| d + elapsed);
-
-        // update the playback's metadata based on the `buffered_playback` metadata
-        if let Some(ref p) = self.buffered_playback {
+        // update the playback's metadata based on the optimistic snapshot
+        if let Some(ref p) = self.optimistic {
             playback.device.name.clone_from(&p.device_name);
             playback.device.id.clone_from(&p.device_id);
             playback.is_playing = p.is_playing;
@@ -140,29 +152,27 @@ impl PlayerState {
     }
 
     pub fn currently_playing(&self) -> Option<&rspotify::model::PlayableItem> {
-        self.playback.as_ref().and_then(|p| p.item.as_ref())
+        self.remote_playback()?.item.as_ref()
     }
 
+    // FORK: upstream unwraps the update time and `playback.progress` and panics when either
+    // is missing; here the time always exists and a missing progress gives `None`. Keep
+    // unless upstream handles missing values.
+    /// The remote progress, advanced by the time since the fetch while playing.
     pub fn playback_progress(&self) -> Option<chrono::Duration> {
-        let playback = self.playback.as_ref()?;
-        Some(playback.progress? + self.elapsed_since_playback_update(playback.is_playing))
-    }
-
-    // FORK: upstream unwraps `playback_last_updated_time` and `playback.progress` and panics
-    // when either is missing; keep unless upstream handles missing values.
-    /// Playback time elapsed since `playback` was last fetched; zero when paused or unknown.
-    fn elapsed_since_playback_update(&self, is_playing: bool) -> chrono::Duration {
-        match self.playback_last_updated_time {
-            Some(updated) if is_playing => {
-                chrono::Duration::from_std(updated.elapsed()).unwrap_or_default()
-            }
-            _ => chrono::Duration::zero(),
-        }
+        let remote = self.remote.as_ref()?;
+        let playback = remote.playback.as_ref()?;
+        let elapsed = if playback.is_playing {
+            chrono::Duration::from_std(remote.fetched_at.elapsed()).unwrap_or_default()
+        } else {
+            chrono::Duration::zero()
+        };
+        Some(playback.progress? + elapsed)
     }
 
     pub fn playing_context_id(&self) -> Option<ContextId> {
-        match self.playback {
-            Some(ref playback) => match playback.context {
+        match self.remote_playback() {
+            Some(playback) => match playback.context {
                 Some(ref context) => {
                     let uri = crate::utils::parse_uri(&context.uri);
                     match context._type {
@@ -218,21 +228,25 @@ mod tests {
     fn player(
         is_playing: bool,
         progress: Option<chrono::Duration>,
-        last_updated: Option<Instant>,
+        fetched_at: Instant,
     ) -> PlayerState {
-        PlayerState {
-            playback: Some(playback_context(is_playing, progress, None)),
-            playback_last_updated_time: last_updated,
-            ..PlayerState::default()
-        }
+        let mut player = PlayerState::default();
+        let _ = player.set_remote_playback_at(
+            Some(playback_context(is_playing, progress, None)),
+            true,
+            fetched_at,
+        );
+        player
     }
 
     fn stored_progress() -> chrono::Duration {
         chrono::Duration::seconds(STORED_PROGRESS_SECS)
     }
 
-    fn two_seconds_ago() -> Option<Instant> {
-        Instant::now().checked_sub(Duration::from_secs(2))
+    fn two_seconds_ago() -> Instant {
+        Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("monotonic clock is past two seconds")
     }
 
     #[test]
@@ -263,17 +277,6 @@ mod tests {
     }
 
     #[test]
-    fn playing_playback_without_update_time_reports_stored_progress() {
-        let player = player(true, Some(stored_progress()), None);
-
-        assert_eq!(player.playback_progress(), Some(stored_progress()));
-        assert_eq!(
-            player.current_playback().and_then(|p| p.progress),
-            Some(stored_progress())
-        );
-    }
-
-    #[test]
     fn playback_without_progress_reports_no_progress() {
         let player = player(true, None, two_seconds_ago());
 
@@ -284,7 +287,12 @@ mod tests {
 
     #[test]
     fn no_playback_reports_no_progress() {
-        let player = PlayerState::default();
+        let mut player = PlayerState::default();
+
+        assert_eq!(player.playback_progress(), None);
+        assert!(player.current_playback().is_none());
+
+        let _ = player.set_remote_playback(None, true);
 
         assert_eq!(player.playback_progress(), None);
         assert!(player.current_playback().is_none());
@@ -391,12 +399,12 @@ mod tests {
     #[test]
     fn first_remote_playback_seeds_the_optimistic_snapshot() {
         let mut player = PlayerState::default();
-        assert!(!player.playback_fetched());
+        assert!(player.awaiting_first_fetch());
 
         let new_item = player.set_remote_playback(Some(playing("song")), false);
 
         assert!(new_item);
-        assert!(player.playback_fetched());
+        assert!(!player.awaiting_first_fetch());
         assert_eq!(
             player.optimistic(),
             Some(&PlaybackMetadata {
@@ -412,13 +420,13 @@ mod tests {
     }
 
     #[test]
-    fn no_remote_playback_clears_both_snapshots_but_counts_as_fetched() {
+    fn no_remote_playback_clears_both_snapshots_but_ends_the_wait() {
         let mut player = synced_player();
 
         let new_item = player.set_remote_playback(None, false);
 
         assert!(!new_item);
-        assert!(player.playback_fetched());
+        assert!(!player.awaiting_first_fetch());
         assert!(player.remote_playback().is_none());
         assert!(player.current_playback().is_none());
         assert_eq!(player.optimistic(), None);

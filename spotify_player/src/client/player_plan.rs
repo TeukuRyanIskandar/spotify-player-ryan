@@ -1,5 +1,5 @@
-//! FORK-owned: pure planning of a `PlayerRequest` into Spotify API calls and the optimistic
-//! `buffered_playback` update, so the logic is testable without a network client.
+//! FORK-owned: pure planning of a `PlayerRequest` into Spotify API calls and the update to
+//! `PlayerState`'s optimistic snapshot, so the logic is testable without a network client.
 
 use anyhow::{Context as _, Result};
 use rspotify::model::RepeatState;
@@ -65,7 +65,7 @@ impl PlaybackMetadataPatch {
     }
 }
 
-/// What to do with `buffered_playback` once the calls succeed.
+/// What to do with `PlayerState`'s optimistic snapshot once the calls succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BufferUpdate {
     /// The request invalidates the buffered playback; wait for the next refresh.

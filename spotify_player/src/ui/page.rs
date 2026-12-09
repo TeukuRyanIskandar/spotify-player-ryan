@@ -1064,7 +1064,8 @@ fn render_track_table(
     // get the current playing track's URI to decorate such track (if exists) in the track table
     let mut playing_track_uri = String::new();
     let mut playing_id = "";
-    if let Some(ref playback) = state.player.read().playback {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if let Some(playback) = state.player.read().remote_playback() {
         if let Some(rspotify::model::PlayableItem::Track(ref track)) = playback.item {
             playing_track_uri = track.id.as_ref().map_or_default(rspotify::prelude::Id::uri);
 
@@ -1224,7 +1225,8 @@ fn render_episode_table(
     // get the current playing episode's URI to decorate such episode (if exists) in the episode table
     let mut playing_episode_uri = String::new();
     let mut playing_id = "";
-    if let Some(ref playback) = state.player.read().playback {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if let Some(playback) = state.player.read().remote_playback() {
         if let Some(rspotify::model::PlayableItem::Episode(ref episode)) = playback.item {
             playing_episode_uri = episode.id.uri();
 

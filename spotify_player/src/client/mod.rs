@@ -206,7 +206,8 @@ impl AppClient {
                     }
 
                     // if playback exists, don't connect to a new device
-                    if state.player.read().playback.is_some() {
+                    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                    if state.player.read().remote_playback().is_some() {
                         tracing::info!("Playback already exists, skipping device connection.");
                         continue;
                     }
@@ -264,8 +265,8 @@ impl AppClient {
             state
                 .player
                 .read()
-                .buffered_playback
-                .as_ref()
+                // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                .optimistic()
                 .is_some_and(|p| p.is_playing)
         });
 

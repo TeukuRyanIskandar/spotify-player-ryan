@@ -28,7 +28,9 @@ fn update_control_metadata(
                 .playback_progress()
                 .and_then(|p| Some(MediaPosition(p.to_std().ok()?)));
 
-            if player.playback.as_ref().expect("playback").is_playing {
+            // FORK: `PlayerState` accessor (fields private since Phase 5a); `currently_playing`
+            // being `Some` implies a remote playback, so upstream's `expect` is gone. Keep.
+            if player.remote_playback().is_some_and(|p| p.is_playing) {
                 controls.set_playback(MediaPlayback::Playing { progress })?;
             } else {
                 controls.set_playback(MediaPlayback::Paused { progress })?;

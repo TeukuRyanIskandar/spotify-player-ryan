@@ -121,7 +121,7 @@ mod tests {
     use rspotify::model::RepeatState;
 
     use super::*;
-    use crate::state::{AppData, PlayerState, State, UIState};
+    use crate::state::{test_support::playback_context, AppData, PlayerState, State, UIState};
 
     type Hook = Box<dyn Fn(&PlayerApiCall) + Send + Sync>;
 
@@ -189,13 +189,24 @@ mod tests {
         }
     }
 
-    fn state_with(buffered_playback: Option<PlaybackMetadata>) -> SharedState {
+    /// A state whose remote playback, and so its optimistic snapshot, matches `playback`
+    /// (whose `mute_state` must be `None`: Spotify doesn't report it).
+    fn state_with(playback: Option<PlaybackMetadata>) -> SharedState {
+        let mut player = PlayerState::default();
+        let remote = playback.map(|p| {
+            assert_eq!(p.mute_state, None);
+            let mut remote = playback_context(p.is_playing, None, None);
+            remote.device.name = p.device_name;
+            remote.device.id = p.device_id;
+            remote.device.volume_percent = p.volume;
+            remote.repeat_state = p.repeat_state;
+            remote.shuffle_state = p.shuffle_state;
+            remote
+        });
+        let _ = player.set_remote_playback(remote, true);
         Arc::new(State::for_test(
             UIState::default(),
-            PlayerState {
-                buffered_playback,
-                ..PlayerState::default()
-            },
+            player,
             AppData::empty(),
         ))
     }
