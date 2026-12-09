@@ -29,6 +29,8 @@ use rspotify::{http::Query, prelude::*};
 
 mod handlers;
 mod middleware;
+// FORK: pure player-request planning used by `handle_player_request`; fork-only seam, keep.
+mod player_plan;
 mod request;
 mod spotify;
 
@@ -345,112 +347,53 @@ impl AppClient {
     }
 
     /// Handle a player request, return a new playback metadata on success
+    // FORK: the request logic lives in the pure `player_plan::plan` so it can be unit-tested;
+    // this only executes the planned calls. Fork-only seam, keep.
     pub async fn handle_player_request(
         &self,
         request: PlayerRequest,
-        mut playback: Option<PlaybackMetadata>,
+        playback: Option<PlaybackMetadata>,
     ) -> Result<Option<PlaybackMetadata>> {
-        // handle requests that don't require an active playback
-        match request {
-            PlayerRequest::TransferPlayback(device_id, force_play) => {
-                // `TransferPlayback` needs to be handled separately from other player requests
-                // because `TransferPlayback` doesn't require an active playback
+        let plan = player_plan::plan(request, playback.as_ref())?;
+        for call in plan.calls {
+            self.execute_player_call(call, plan.device_id.as_deref())
+                .await?;
+        }
+        Ok(match plan.buffer {
+            player_plan::BufferUpdate::Clear => None,
+            player_plan::BufferUpdate::Patch(patch) => playback.map(|mut playback| {
+                patch.apply(&mut playback);
+                playback
+            }),
+        })
+    }
+
+    // FORK: executor for `player_plan::PlayerApiCall`; fork-only seam, keep.
+    async fn execute_player_call(
+        &self,
+        call: player_plan::PlayerApiCall,
+        device_id: Option<&str>,
+    ) -> Result<()> {
+        use player_plan::PlayerApiCall;
+        match call {
+            PlayerApiCall::Next => self.next_track(device_id).await?,
+            PlayerApiCall::Previous => self.previous_track(device_id).await?,
+            PlayerApiCall::Resume => self.resume_playback(device_id, None).await?,
+            PlayerApiCall::Pause => self.pause_playback(device_id).await?,
+            PlayerApiCall::Seek(position) => self.seek_track(position, device_id).await?,
+            PlayerApiCall::Repeat(state) => self.repeat(state, device_id).await?,
+            PlayerApiCall::Shuffle(state) => self.shuffle(state, device_id).await?,
+            PlayerApiCall::Volume(volume) => self.volume(volume, device_id).await?,
+            PlayerApiCall::Transfer {
+                device_id,
+                force_play,
+            } => {
                 self.transfer_playback(&device_id, Some(force_play)).await?;
                 tracing::info!("Transferred playback to device with id={}", device_id);
-                return Ok(None);
             }
-            PlayerRequest::StartPlayback(p, shuffle) => {
-                // Set the playback's shuffle state if specified in the request
-                if let (Some(shuffle), Some(playback)) = (shuffle, playback.as_mut()) {
-                    playback.shuffle_state = shuffle;
-                }
-                let device_id = playback.as_ref().and_then(|p| p.device_id.as_deref());
-                self.start_playback(p, device_id).await?;
-                // For some reasons, when starting a new playback, the integrated `spotify_player`
-                // client doesn't respect the initial shuffle state, so we need to manually update the state
-                if let Some(ref playback) = playback {
-                    self.shuffle(playback.shuffle_state, device_id).await?;
-                }
-                return Ok(None);
-            }
-            _ => {}
+            PlayerApiCall::Start(playback) => self.start_playback(playback, device_id).await?,
         }
-
-        let mut playback = playback.context("no playback found")?;
-        let device_id = playback.device_id.as_deref();
-
-        match request {
-            PlayerRequest::NextTrack => self.next_track(device_id).await?,
-            PlayerRequest::PreviousTrack => self.previous_track(device_id).await?,
-            PlayerRequest::Resume => {
-                if !playback.is_playing {
-                    self.resume_playback(device_id, None).await?;
-                    playback.is_playing = true;
-                }
-            }
-
-            PlayerRequest::Pause => {
-                if playback.is_playing {
-                    self.pause_playback(device_id).await?;
-                    playback.is_playing = false;
-                }
-            }
-            PlayerRequest::ResumePause => {
-                if playback.is_playing {
-                    self.pause_playback(device_id).await?;
-                } else {
-                    self.resume_playback(device_id, None).await?;
-                }
-                playback.is_playing = !playback.is_playing;
-            }
-            PlayerRequest::SeekTrack(position_ms) => {
-                self.seek_track(position_ms, device_id).await?;
-            }
-            PlayerRequest::Repeat => {
-                let next_repeat_state = match playback.repeat_state {
-                    rspotify::model::RepeatState::Off => rspotify::model::RepeatState::Track,
-                    rspotify::model::RepeatState::Track => rspotify::model::RepeatState::Context,
-                    rspotify::model::RepeatState::Context => rspotify::model::RepeatState::Off,
-                };
-
-                self.repeat(next_repeat_state, device_id).await?;
-
-                playback.repeat_state = next_repeat_state;
-            }
-            PlayerRequest::Shuffle => {
-                self.shuffle(!playback.shuffle_state, device_id).await?;
-
-                playback.shuffle_state = !playback.shuffle_state;
-            }
-            PlayerRequest::Volume(volume) => {
-                self.volume(volume, device_id).await?;
-
-                playback.volume = Some(u32::from(volume));
-                playback.mute_state = None;
-            }
-            PlayerRequest::ToggleMute => {
-                let new_mute_state = match playback.mute_state {
-                    None => {
-                        self.volume(0, device_id).await?;
-                        Some(playback.volume.unwrap_or_default())
-                    }
-                    Some(volume) => {
-                        self.volume(volume as u8, device_id).await?;
-                        None
-                    }
-                };
-
-                playback.mute_state = new_mute_state;
-            }
-            PlayerRequest::StartPlayback(..) => {
-                anyhow::bail!("`StartPlayback` should be handled earlier")
-            }
-            PlayerRequest::TransferPlayback(..) => {
-                anyhow::bail!("`TransferPlayback` should be handled earlier")
-            }
-        }
-
-        Ok(Some(playback))
+        Ok(())
     }
 
     /// Handle a client request
