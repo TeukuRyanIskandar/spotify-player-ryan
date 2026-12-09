@@ -365,6 +365,17 @@ impl AppClient {
     // FORK: upstream defines `AppClient::handle_player_request` here; removed in favour of
     // `player_queue`. Keep removed while player requests go through `player_queue`.
 
+    // FORK: fork-only helper for the queue re-fetch after an add; upstream has none. Remove
+    // together with its calls in `handle_request`.
+    /// Re-fetch the queue so an item just added shows up; a failure is logged, not returned,
+    /// so it never fails the add itself.
+    async fn refresh_queue_after_add(&self, state: &SharedState) {
+        match self.current_user_queue().await {
+            Ok(queue) => state.player.write().queue = Some(queue),
+            Err(err) => tracing::warn!("Failed to refresh the queue after adding to it: {err:#}"),
+        }
+    }
+
     /// Handle a client request
     pub(crate) async fn handle_request(
         &self,
@@ -547,6 +558,9 @@ impl AppClient {
 
             ClientRequest::AddPlayableToQueue(playable_id) => {
                 self.add_item_to_queue(playable_id, None).await?;
+                // FORK: upstream leaves the queue stale until the next song change. Revert
+                // if upstream re-fetches the queue after an add.
+                self.refresh_queue_after_add(state).await;
             }
             ClientRequest::AddPlayableToPlaylist(playlist_id, playable_id) => {
                 self.add_item_to_playlist(state, playlist_id, playable_id)
@@ -560,6 +574,8 @@ impl AppClient {
                         self.add_item_to_queue(PlayableId::Track(track.id), None)
                             .await?;
                     }
+                    // FORK: as for `AddPlayableToQueue`, once after all tracks are added.
+                    self.refresh_queue_after_add(state).await;
                 }
             }
             ClientRequest::DeleteTrackFromPlaylist(playlist_id, track_id) => {
