@@ -242,7 +242,9 @@ impl AppClient {
                                 }
                             }
                             // upon new connection, reset the buffered playback
-                            state.player.write().buffered_playback = None;
+                            // FORK: via `PlayerState::reset_optimistic`; keep while the
+                            // snapshot is private.
+                            state.player.write().reset_optimistic();
                             client.update_playback_non_blocking(&state);
                             break;
                         }
