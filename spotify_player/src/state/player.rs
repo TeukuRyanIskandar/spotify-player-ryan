@@ -38,12 +38,42 @@ pub enum RemoteUpdate {
     SameItem,
 }
 
-/// A remote playback fetch; the timestamp is the base for progress estimation.
+/// A remote playback fetch and the anchor progress is estimated from.
 #[derive(Debug)]
 struct RemoteFetch {
     /// `None` when nothing is playing.
     playback: Option<rspotify::model::CurrentPlaybackContext>,
-    fetched_at: std::time::Instant,
+    progress: ProgressAnchor,
+}
+
+/// A known progress at an instant, and whether playback has advanced since then. Set from
+/// each remote fetch and re-based whenever the effective play state flips, so time spent
+/// paused is never counted as played (or the reverse).
+#[derive(Debug)]
+struct ProgressAnchor {
+    position: Option<chrono::Duration>,
+    at: std::time::Instant,
+    playing: bool,
+}
+
+impl ProgressAnchor {
+    fn progress_at(&self, now: std::time::Instant) -> Option<chrono::Duration> {
+        let elapsed = if self.playing {
+            chrono::Duration::from_std(now.saturating_duration_since(self.at)).unwrap_or_default()
+        } else {
+            chrono::Duration::zero()
+        };
+        Some(self.position? + elapsed)
+    }
+
+    /// Folds the progress so far (under the previous play state) into the anchor.
+    fn rebase(&mut self, playing: bool, now: std::time::Instant) {
+        if playing != self.playing {
+            self.position = self.progress_at(now);
+            self.at = now;
+            self.playing = playing;
+        }
+    }
 }
 
 impl PlayerState {
@@ -73,10 +103,12 @@ impl PlayerState {
         fetched_at: std::time::Instant,
     ) -> RemoteUpdate {
         let prev_name = item_name(self.currently_playing());
-        self.remote = Some(RemoteFetch {
-            playback,
-            fetched_at,
-        });
+        let progress = ProgressAnchor {
+            position: playback.as_ref().and_then(|p| p.progress),
+            at: fetched_at,
+            playing: playback.as_ref().is_some_and(|p| p.is_playing),
+        };
+        self.remote = Some(RemoteFetch { playback, progress });
         let curr_name = item_name(self.currently_playing());
         let new_item = prev_name != curr_name && !curr_name.is_empty();
         let update = if new_item {
@@ -103,12 +135,17 @@ impl PlayerState {
                 playback
             });
         }
+        self.rebase_progress(fetched_at);
         update
     }
 
     /// Applies a player request's outcome to the optimistic snapshot. A patch is dropped
     /// when there is no snapshot (e.g. it was cleared while the request was in flight).
     pub fn apply_buffer_update(&mut self, update: BufferUpdate) {
+        self.apply_buffer_update_at(update, std::time::Instant::now());
+    }
+
+    fn apply_buffer_update_at(&mut self, update: BufferUpdate, now: std::time::Instant) {
         match update {
             BufferUpdate::Clear => self.optimistic = None,
             BufferUpdate::Patch(patch) => {
@@ -117,19 +154,51 @@ impl PlayerState {
                 }
             }
         }
+        self.rebase_progress(now);
     }
 
     /// Records a play/pause reported by the integrated player; a no-op without a snapshot.
     #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
     pub fn set_playing(&mut self, is_playing: bool) {
+        self.set_playing_at(is_playing, std::time::Instant::now());
+    }
+
+    #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
+    fn set_playing_at(&mut self, is_playing: bool, now: std::time::Instant) {
         if let Some(playback) = self.optimistic.as_mut() {
             playback.is_playing = is_playing;
         }
+        self.rebase_progress(now);
     }
 
     /// Drops the optimistic snapshot until the next remote playback rebuilds it.
     pub fn reset_optimistic(&mut self) {
+        self.reset_optimistic_at(std::time::Instant::now());
+    }
+
+    fn reset_optimistic_at(&mut self, now: std::time::Instant) {
         self.optimistic = None;
+        self.rebase_progress(now);
+    }
+
+    /// Whether playback is advancing: the optimistic `is_playing` if any, else the remote one.
+    fn effective_is_playing(&self) -> Option<bool> {
+        let remote = self.remote_playback()?;
+        Some(
+            self.optimistic
+                .as_ref()
+                .map_or(remote.is_playing, |p| p.is_playing),
+        )
+    }
+
+    /// Re-bases the progress anchor at `now` if the effective play state flipped; call
+    /// after every change to the optimistic snapshot.
+    fn rebase_progress(&mut self, now: std::time::Instant) {
+        if let Some(playing) = self.effective_is_playing() {
+            if let Some(remote) = self.remote.as_mut() {
+                remote.progress.rebase(playing, now);
+            }
+        }
     }
 
     /// The optimistic playback metadata, updated ahead of Spotify to speed up feedback.
@@ -153,8 +222,15 @@ impl PlayerState {
     /// Because playback metadata stored inside the player state is buffered,
     /// the returned playback is estimated based on the available data.
     pub fn current_playback(&self) -> Option<rspotify::model::CurrentPlaybackContext> {
+        self.current_playback_at(std::time::Instant::now())
+    }
+
+    fn current_playback_at(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<rspotify::model::CurrentPlaybackContext> {
         let mut playback = self.remote_playback()?.clone();
-        playback.progress = self.playback_progress();
+        playback.progress = self.playback_progress_at(now);
 
         // update the playback's metadata based on the optimistic snapshot
         if let Some(ref p) = self.optimistic {
@@ -174,24 +250,20 @@ impl PlayerState {
     }
 
     // FORK: upstream unwraps the update time and `playback.progress` and panics when either
-    // is missing, and advances by the remote `is_playing` even after an optimistic pause;
-    // here the time always exists, a missing progress gives `None` and the optimistic
-    // `is_playing` wins. Keep unless upstream handles missing values and the overlay.
-    /// The remote progress, advanced by the time since the fetch while playing (as the
-    /// optimistic snapshot reports it, if any).
+    // is missing, and advances from the last fetch by the remote `is_playing` even after an
+    // optimistic pause; here a missing progress gives `None`, and progress advances from an
+    // anchor re-based on every effective play/pause flip. Keep unless upstream handles
+    // missing values and the optimistic overlay.
+    /// The remote progress, advanced by the time spent playing since the fetch: the
+    /// optimistic snapshot's `is_playing` (if any) decides which intervals count.
     pub fn playback_progress(&self) -> Option<chrono::Duration> {
+        self.playback_progress_at(std::time::Instant::now())
+    }
+
+    fn playback_progress_at(&self, now: std::time::Instant) -> Option<chrono::Duration> {
         let remote = self.remote.as_ref()?;
-        let playback = remote.playback.as_ref()?;
-        let is_playing = self
-            .optimistic
-            .as_ref()
-            .map_or(playback.is_playing, |p| p.is_playing);
-        let elapsed = if is_playing {
-            chrono::Duration::from_std(remote.fetched_at.elapsed()).unwrap_or_default()
-        } else {
-            chrono::Duration::zero()
-        };
-        Some(playback.progress? + elapsed)
+        remote.playback.as_ref()?;
+        remote.progress.progress_at(now)
     }
 
     pub fn playing_context_id(&self) -> Option<ContextId> {
@@ -304,34 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn optimistic_pause_stops_progress_while_remote_still_plays() {
-        let mut player = player(true, Some(stored_progress()), two_seconds_ago());
-        player.set_playing(false);
-
-        assert_eq!(player.playback_progress(), Some(stored_progress()));
-        assert_eq!(
-            player.current_playback().and_then(|p| p.progress),
-            Some(stored_progress())
-        );
-    }
-
-    #[test]
-    fn optimistic_resume_advances_progress_while_remote_is_paused() {
-        let mut player = player(false, Some(stored_progress()), two_seconds_ago());
-        player.set_playing(true);
-
-        let at_least = chrono::Duration::seconds(STORED_PROGRESS_SECS + 2);
-        let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 60);
-        let progress = player.playback_progress().expect("progress");
-        assert!(at_least <= progress && progress < at_most, "{progress}");
-        let progress = player
-            .current_playback()
-            .and_then(|p| p.progress)
-            .expect("progress");
-        assert!(at_least <= progress && progress < at_most, "{progress}");
-    }
-
-    #[test]
     fn playback_without_progress_reports_no_progress() {
         let player = player(true, None, two_seconds_ago());
 
@@ -351,6 +395,131 @@ mod tests {
 
         assert_eq!(player.playback_progress(), None);
         assert!(player.current_playback().is_none());
+    }
+
+    fn secs(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+
+    fn progress_secs(secs: i64) -> chrono::Duration {
+        chrono::Duration::seconds(secs)
+    }
+
+    /// The progress `playback_progress` and `current_playback` report at `now`, which agree.
+    fn progress_at(player: &PlayerState, now: Instant) -> Option<chrono::Duration> {
+        let progress = player.playback_progress_at(now);
+        assert_eq!(
+            player.current_playback_at(now).and_then(|p| p.progress),
+            progress
+        );
+        progress
+    }
+
+    #[test]
+    fn optimistic_pause_long_after_a_fetch_freezes_progress_where_it_paused() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+
+        player.set_playing_at(false, fetched_at + secs(5));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(605)),
+            Some(progress_secs(15))
+        );
+    }
+
+    #[test]
+    fn optimistic_resume_long_after_a_fetch_advances_from_the_paused_position() {
+        let fetched_at = Instant::now();
+        let mut player = player(false, Some(stored_progress()), fetched_at);
+
+        player.set_playing_at(true, fetched_at + secs(600));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(602)),
+            Some(progress_secs(12))
+        );
+    }
+
+    #[test]
+    fn playing_without_flips_advances_from_the_fetch() {
+        let fetched_at = Instant::now();
+        let player = player(true, Some(stored_progress()), fetched_at);
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(7)),
+            Some(progress_secs(17))
+        );
+    }
+
+    #[test]
+    fn patched_pause_and_resume_count_only_the_time_spent_playing() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+
+        player.apply_buffer_update_at(
+            patch(PlaybackMetadataPatch {
+                is_playing: Some(false),
+                ..PlaybackMetadataPatch::default()
+            }),
+            fetched_at + secs(3),
+        );
+        player.apply_buffer_update_at(
+            patch(PlaybackMetadataPatch {
+                is_playing: Some(true),
+                ..PlaybackMetadataPatch::default()
+            }),
+            fetched_at + secs(300),
+        );
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(304)),
+            Some(progress_secs(17))
+        );
+    }
+
+    #[test]
+    fn dropping_the_optimistic_snapshot_falls_back_to_remote_play_state_from_then() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+        player.set_playing_at(false, fetched_at + secs(5));
+
+        player.apply_buffer_update_at(BufferUpdate::Clear, fetched_at + secs(600));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(601)),
+            Some(progress_secs(16))
+        );
+
+        let mut player = self::player(true, Some(stored_progress()), fetched_at);
+        player.set_playing_at(false, fetched_at + secs(5));
+
+        player.reset_optimistic_at(fetched_at + secs(600));
+
+        assert_eq!(
+            progress_at(&player, fetched_at + secs(601)),
+            Some(progress_secs(16))
+        );
+    }
+
+    #[test]
+    fn refresh_after_flips_re_anchors_to_the_remote_progress() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
+        player.set_playing_at(false, fetched_at + secs(5));
+        player.set_playing_at(true, fetched_at + secs(600));
+
+        let refetched_at = fetched_at + secs(610);
+        player.set_remote_playback_at(
+            Some(playback_context(true, Some(progress_secs(40)), None)),
+            false,
+            refetched_at,
+        );
+
+        assert_eq!(
+            progress_at(&player, refetched_at + secs(2)),
+            Some(progress_secs(42))
+        );
     }
 
     fn playing(name: &str) -> rspotify::model::CurrentPlaybackContext {
