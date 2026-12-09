@@ -268,8 +268,7 @@ impl PlayerState {
     /// Get the current playback
     ///
     /// # Note
-    /// Because playback metadata stored inside the player state is buffered,
-    /// the returned playback is estimated based on the available data.
+    /// The optimistic playback overlays the last fetch, and progress is estimated from it.
     pub fn current_playback(&self) -> Option<rspotify::model::CurrentPlaybackContext> {
         self.current_playback_at(std::time::Instant::now())
     }

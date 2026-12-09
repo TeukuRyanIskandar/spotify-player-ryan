@@ -479,7 +479,7 @@ async fn handle_playback_request(
             .send(ClientRequest::Player(player_request))
             .context("send player request to the application")?;
     } else {
-        // Handles the player request synchronously; there is no buffered playback to update.
+        // Handles the player request synchronously; there is no optimistic playback to update.
         crate::client::execute_player_request(client, player_request, playback.as_ref()).await?;
     }
     Ok(())
