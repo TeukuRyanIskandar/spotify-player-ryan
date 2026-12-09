@@ -26,3 +26,5 @@ NOTES*
 .idea
 
 *.DS_Store
+# local tickets and scratch notes
+.scratch/
