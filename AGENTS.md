@@ -162,7 +162,7 @@ glossary records those as "upstream name, kept for sync".
 | ---------------------------------- | ----------------------------------------------------------------------------- |
 | `client/player_plan.rs`            | Pure planning of a `PlayerRequest` into API calls plus an `OptimisticUpdate`  |
 | `client/player_queue.rs`           | Runs player requests one at a time against the optimistic playback            |
-| `client/cover_image.rs`            | A new playback's cover URL and cache path, or none (notify without an image)  |
+| `client/new_playback.rs`           | A new playback's cover URL and cache path (or none), and notify enable rules  |
 | `client/fallback_policy.rs`        | Whether a failed request is retried with the ncspot client ID (ADR 0001)      |
 | `client/fallback_routing_tests.rs` | End-to-end tests of `WebApiClient` routing failures through `fallback_policy` |
 | `event/key_resolver.rs`            | Pure key-sequence and count-prefix resolution                                 |

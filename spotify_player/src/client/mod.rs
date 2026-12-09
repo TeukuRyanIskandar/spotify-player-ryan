@@ -27,13 +27,13 @@ use parking_lot::Mutex;
 use rspotify::model::LibraryId;
 use rspotify::{http::Query, prelude::*};
 
-// FORK: cover image lookup for a new playback, so cover-less items still notify; fork-only
-// seam, keep.
-mod cover_image;
 // FORK: when to retry a failed request with the ncspot client ID; fork-only seam, keep.
 mod fallback_policy;
 mod handlers;
 mod middleware;
+// FORK: cover lookup and notify enable rules for a new playback, so cover-less items still
+// notify; fork-only seam, keep.
+mod new_playback;
 // FORK: pure player-request planning used by `player_queue`; fork-only seam, keep.
 mod player_plan;
 // FORK: runs player requests one at a time so concurrent requests don't lose updates;
@@ -1627,14 +1627,15 @@ impl AppClient {
         // FORK: upstream builds the cover URL and cache path inline and errors out ("missing
         // image", or panics on a missing album id) before notifying, so cover-less items such
         // as local files never notify. Keep unless upstream notifies without a cover.
-        let (url, path) = match cover_image::new_playback_cover(&curr_item, &configs.cache_folder) {
-            cover_image::NewPlaybackCover::Cover { url, path } => (url, path),
-            cover_image::NewPlaybackCover::NoCover => {
+        let (url, path) = match new_playback::new_playback_cover(&curr_item, &configs.cache_folder)
+        {
+            new_playback::NewPlaybackCover::Cover { url, path } => (url, path),
+            new_playback::NewPlaybackCover::NoCover => {
                 #[cfg(feature = "notify")]
                 self.notify_new_playback_if_enabled(&curr_item, None)?;
                 return Ok(());
             }
-            cover_image::NewPlaybackCover::Skip => return Ok(()),
+            new_playback::NewPlaybackCover::Skip => return Ok(()),
         };
 
         if configs.app_config.enable_cover_image_cache {
@@ -1711,7 +1712,7 @@ impl AppClient {
     /// Create a notification for a new playback
     fn notify_new_playback(
         playable: &rspotify::model::PlayableItem,
-        // FORK: upstream takes a `&Path`; `None` for cover-less items (see `cover_image`).
+        // FORK: upstream takes a `&Path`; `None` for cover-less items (see `new_playback`).
         cover_img_path: Option<&std::path::Path>,
     ) -> Result<()> {
         let mut n = notify_rust::Notification::new();

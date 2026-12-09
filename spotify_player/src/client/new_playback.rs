@@ -1,6 +1,11 @@
-//! FORK-owned: where a new playback's cover image comes from, and whether a playback
-//! without one (e.g. a local file) still gets a notification. `handle_new_playback_event`
-//! in `mod.rs` acts on [`new_playback_cover`].
+//! FORK-owned: what `handle_new_playback_event` in `mod.rs` does for a new playback.
+//!
+//! - [`new_playback_cover`] (pure): where the cover image comes from and where it is
+//!   cached, or that there is none (e.g. a local file), in which case the playback is
+//!   still notified, without an icon.
+//! - `AppClient::notify_new_playback_if_enabled` (feature `notify`): upstream's rules for
+//!   whether a new playback gets a desktop notification (`enable_notify`, and
+//!   `notify_streaming_only` with `streaming`), shared by the cover and cover-less paths.
 
 use std::path::{Path, PathBuf};
 

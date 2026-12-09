@@ -613,7 +613,7 @@ Phase 5 switch, delete module + config option in one commit.
 - **Done:** Local files never got desktop notifications: `handle_new_playback_event`
   (`client/mod.rs`) stopped at "missing image" (or "missing album id") before
   notifying. Same upstream. The cover URL and cache path now come from the fork-owned
-  `client/cover_image.rs` (`new_playback_cover`, unit-tested); a cover-less item is
+  `client/new_playback.rs` (`new_playback_cover`, unit-tested); a cover-less item is
   notified without an icon. The notify enable checks moved into
   `notify_new_playback_if_enabled` there, shared by both paths, and
   `notify_new_playback` takes `Option<&Path>` (FORK-marked).
