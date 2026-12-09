@@ -285,3 +285,12 @@ Phase 5 switch, delete module + config option in one commit.
 | 4 | R1, R2 | S–M | lowers it |
 | 5 | R4, R7 | M–L | high: done after switching to cherry-pick |
 | 6 | R10, glossary, ADR | S | low (docs), medium (renames) |
+
+---
+
+## Backlog (found during execution)
+
+- Local files never get desktop notifications: `handle_new_playback_event`
+  (`client/mod.rs` ~1758) stops at "missing image" before notifying. Same upstream.
+- Add a test pinning local→Spotify track transition in
+  `handle_playback_change_event` (`ended_playable_uri` re-arms).
