@@ -91,3 +91,9 @@ pub fn track(name: &str, id: Option<&str>) -> rspotify::model::PlayableItem {
     .expect("valid track json");
     rspotify::model::PlayableItem::Track(track)
 }
+
+/// An artist as the Web API embeds it in a track, with no id or links.
+pub fn artist(name: &str) -> rspotify::model::SimplifiedArtist {
+    serde_json::from_value(serde_json::json!({"external_urls": {}, "name": name}))
+        .expect("valid artist json")
+}

@@ -344,7 +344,13 @@ fn construct_playback_text(
             },
             "{genres}" => match playable {
                 rspotify::model::PlayableItem::Track(full_track) => {
-                    let genre = match data.caches.genres.get(&full_track.artists[0].name) {
+                    // FORK: upstream indexes `artists[0]` and panics on an artist-less track;
+                    // one renders "no genre" here. Keep unless upstream guards the index.
+                    let genres = full_track
+                        .artists
+                        .first()
+                        .and_then(|artist| data.caches.genres.get(&artist.name));
+                    let genre = match genres {
                         Some(genres) => &format_genres(genres, configs.app_config.genre_num),
                         None => "no genre",
                     };
@@ -490,25 +496,21 @@ fn split_rect_for_playback_window(state: &SharedState, rect: Rect) -> (Rect, Rec
     }
 }
 
-// FORK: fork-added render tests; keep while the fork owns the progress fallback above.
+// FORK: fork-added render tests; keep while the fork owns the progress and genres fallbacks
+// above.
 #[cfg(test)]
 mod tests {
-    use crate::state::test_support::{playback_context, track};
+    use crate::state::test_support::{artist, playback_context, track};
     use crate::state::{AppData, PlayerState, State, UIState};
 
-    #[test]
-    fn playing_item_without_progress_renders_zero_progress() {
+    /// The playback window, rendered with the default config, for a playback of `item`.
+    fn render_playback_of(
+        item: rspotify::model::PlayableItem,
+        progress: Option<chrono::Duration>,
+    ) -> String {
         crate::config::init_default_config_for_test();
-        // The default playback format's `{genres}` indexes the first artist.
-        let mut item = track("song", None);
-        if let rspotify::model::PlayableItem::Track(track) = &mut item {
-            track.artists.push(
-                serde_json::from_value(serde_json::json!({"external_urls": {}, "name": "artist"}))
-                    .expect("valid artist json"),
-            );
-        }
         let mut player = PlayerState::default();
-        player.resync_remote_playback(Some(playback_context(true, None, Some(item))));
+        player.resync_remote_playback(Some(playback_context(true, progress, Some(item))));
         let state = std::sync::Arc::new(State::for_test(
             UIState::default(),
             player,
@@ -524,13 +526,32 @@ mod tests {
             })
             .expect("draw");
 
-        let rendered: String = terminal
+        terminal
             .backend()
             .buffer()
             .content()
             .iter()
             .map(ratatui::buffer::Cell::symbol)
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn playing_item_without_progress_renders_zero_progress() {
+        let mut item = track("song", None);
+        if let rspotify::model::PlayableItem::Track(track) = &mut item {
+            track.artists.push(artist("artist"));
+        }
+
+        let rendered = render_playback_of(item, None);
+
         assert!(rendered.contains("0:00/3:00"), "{rendered}");
+    }
+
+    #[test]
+    fn track_without_artists_renders_no_genre() {
+        // The default playback format includes `{genres}`, looked up by the first artist.
+        let rendered = render_playback_of(track("song", None), Some(chrono::Duration::zero()));
+
+        assert!(rendered.contains("no genre"), "{rendered}");
     }
 }
