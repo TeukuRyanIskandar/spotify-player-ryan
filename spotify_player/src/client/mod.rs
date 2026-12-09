@@ -46,10 +46,6 @@ use serde::Deserialize;
 pub(crate) use spotify::{PkceWebApiClient, WebApiClient};
 // FORK: lets the one-shot CLI run a player request without the queue; fork-only, keep.
 pub(crate) use player_queue::execute_player_request;
-// FORK: `PlayerState` applies these to its optimistic snapshot; fork-only, keep.
-pub(crate) use player_plan::BufferUpdate;
-#[cfg(test)]
-pub(crate) use player_plan::{MuteChange, PlaybackMetadataPatch};
 
 fn parse_current_playback_response(
     text: &str,

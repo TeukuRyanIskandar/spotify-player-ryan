@@ -1,6 +1,8 @@
 mod constant;
 mod data;
 mod model;
+// FORK: the optimistic-snapshot update types; fork-only module, keep.
+mod optimistic;
 mod player;
 mod queue;
 // FORK: test-only constructors and fixtures; fork-only seam, keep.
@@ -13,6 +15,8 @@ use std::{collections::VecDeque, sync::Arc};
 pub use constant::*;
 pub use data::*;
 pub use model::*;
+// FORK: see `mod optimistic` above.
+pub use optimistic::*;
 pub use player::*;
 #[allow(unused_imports)]
 pub use queue::*;

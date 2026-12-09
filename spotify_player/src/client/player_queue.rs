@@ -8,9 +8,9 @@ use futures::FutureExt as _;
 use rspotify::prelude::OAuthClient as _;
 use tracing::Instrument;
 
-use super::player_plan::{self, BufferUpdate, PlayerApiCall};
+use super::player_plan::{self, PlayerApiCall};
 use super::PlayerRequest;
-use crate::state::{PlaybackMetadata, SharedState};
+use crate::state::{BufferUpdate, PlaybackMetadata, SharedState};
 
 /// Issues the Spotify player API calls a `player_plan::Plan` asks for.
 pub trait PlayerApi: Sync {

@@ -1,8 +1,8 @@
 use super::model::{
     AlbumId, ArtistId, ContextId, Device, PlaybackMetadata, PlaylistId, ShowId, TracksId,
 };
+use super::optimistic::BufferUpdate;
 use super::queue::CustomQueue;
-use crate::client::BufferUpdate;
 
 /// Player state
 #[derive(Default, Debug)]
@@ -219,9 +219,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::PlayerState;
-    use crate::client::{BufferUpdate, PlaybackMetadataPatch};
     use crate::state::test_support::{playback_context, track};
     use crate::state::PlaybackMetadata;
+    use crate::state::{BufferUpdate, MuteChange, PlaybackMetadataPatch};
 
     const STORED_PROGRESS_SECS: i64 = 10;
 
@@ -485,7 +485,7 @@ mod tests {
         let mut player = synced_player();
         player.apply_buffer_update(patch(PlaybackMetadataPatch {
             volume: Some(0),
-            mute: Some(crate::client::MuteChange::Mute { restore_volume: 50 }),
+            mute: Some(MuteChange::Mute { restore_volume: 50 }),
             ..PlaybackMetadataPatch::default()
         }));
         let mut muted = playing("song");
