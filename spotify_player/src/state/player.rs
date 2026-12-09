@@ -112,34 +112,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::PlayerState;
+    use crate::state::test_support::playback_context;
 
     const STORED_PROGRESS_SECS: i64 = 10;
-
-    fn playback(
-        is_playing: bool,
-        progress: Option<chrono::Duration>,
-    ) -> rspotify::model::CurrentPlaybackContext {
-        rspotify::model::CurrentPlaybackContext {
-            device: rspotify::model::Device {
-                id: Some("device".to_string()),
-                is_active: true,
-                is_private_session: false,
-                is_restricted: false,
-                name: "device".to_string(),
-                _type: rspotify::model::DeviceType::Computer,
-                volume_percent: Some(50),
-            },
-            repeat_state: rspotify::model::RepeatState::Off,
-            shuffle_state: false,
-            context: None,
-            timestamp: chrono::Utc::now(),
-            progress,
-            is_playing,
-            item: None,
-            currently_playing_type: rspotify::model::CurrentlyPlayingType::Track,
-            actions: rspotify::model::Actions::default(),
-        }
-    }
 
     fn player(
         is_playing: bool,
@@ -147,7 +122,7 @@ mod tests {
         last_updated: Option<Instant>,
     ) -> PlayerState {
         PlayerState {
-            playback: Some(playback(is_playing, progress)),
+            playback: Some(playback_context(is_playing, progress, None)),
             playback_last_updated_time: last_updated,
             ..PlayerState::default()
         }

@@ -3,6 +3,9 @@ mod data;
 mod model;
 mod player;
 mod queue;
+// FORK: test-only constructors and fixtures (`State::for_test`, `AppData::empty`); fork-owned.
+#[cfg(test)]
+pub mod test_support;
 mod ui;
 
 use std::{collections::VecDeque, sync::Arc};

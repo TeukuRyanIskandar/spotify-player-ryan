@@ -265,26 +265,22 @@ pub fn start_player_event_watcher(state: &SharedState, client_pub: &flume::Sende
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::Arc, time::Instant};
+    use std::{sync::Arc, time::Instant};
 
     use super::{handle_playback_change_event, ClientRequest, PlayerEventHandlerState};
     use crate::state::{
-        AppData, Mutex, PlaybackMetadata, PlayerState, RwLock, SharedState, State, UIState,
+        test_support::playback_context, AppData, PlaybackMetadata, PlayerState, SharedState, State,
+        UIState,
     };
 
     const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
 
-    // TODO(Phase 2a): replace with `State::for_test`.
     fn state_with(player: PlayerState) -> SharedState {
-        Arc::new(State {
-            ui: Mutex::new(UIState::default()),
-            player: RwLock::new(player),
-            data: RwLock::new(AppData::new(Path::new("/nonexistent"))),
-            is_daemon: false,
-            #[cfg(feature = "streaming")]
-            vis_bands: None,
-            logs: Arc::default(),
-        })
+        Arc::new(State::for_test(
+            UIState::default(),
+            player,
+            AppData::empty(),
+        ))
     }
 
     fn handler_state() -> PlayerEventHandlerState {
@@ -321,26 +317,7 @@ mod tests {
     }
 
     fn player_playing(item: rspotify::model::PlayableItem) -> PlayerState {
-        let playback = rspotify::model::CurrentPlaybackContext {
-            device: rspotify::model::Device {
-                id: Some("device".to_string()),
-                is_active: true,
-                is_private_session: false,
-                is_restricted: false,
-                name: "device".to_string(),
-                _type: rspotify::model::DeviceType::Computer,
-                volume_percent: Some(50),
-            },
-            repeat_state: rspotify::model::RepeatState::Off,
-            shuffle_state: false,
-            context: None,
-            timestamp: chrono::Utc::now(),
-            progress: Some(chrono::Duration::seconds(10)),
-            is_playing: true,
-            item: Some(item),
-            currently_playing_type: rspotify::model::CurrentlyPlayingType::Track,
-            actions: rspotify::model::Actions::default(),
-        };
+        let playback = playback_context(true, Some(chrono::Duration::seconds(10)), Some(item));
         PlayerState {
             buffered_playback: Some(PlaybackMetadata {
                 device_name: "device".to_string(),
