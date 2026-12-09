@@ -180,6 +180,7 @@ mod tests {
 
     impl PlayerApi for FailsSecondCallApi {
         async fn execute(&self, call: PlayerApiCall, _device_id: Option<&str>) -> Result<()> {
+            tokio::task::yield_now().await;
             let mut calls = self.calls.lock().unwrap();
             calls.push(call);
             anyhow::ensure!(calls.len() < 2, "simulated failure of the second call");
