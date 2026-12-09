@@ -110,7 +110,7 @@ async fn handle_player_request<A: PlayerApi>(
     let update = execute_player_request(api, request, playback.as_ref()).await?;
     // Applied to the snapshot as it is *now*, so fields written concurrently (e.g.
     // `is_playing` from the integrated player) survive.
-    state.player.write().apply_buffer_update(update);
+    state.player.write().apply_optimistic_update(update);
     Ok(())
 }
 

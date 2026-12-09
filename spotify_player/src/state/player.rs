@@ -157,11 +157,11 @@ impl PlayerState {
 
     /// Applies a player request's outcome to the optimistic snapshot. A patch is dropped
     /// when there is no snapshot (e.g. it was cleared while the request was in flight).
-    pub fn apply_buffer_update(&mut self, update: OptimisticUpdate) {
-        self.apply_buffer_update_at(update, std::time::Instant::now());
+    pub fn apply_optimistic_update(&mut self, update: OptimisticUpdate) {
+        self.apply_optimistic_update_at(update, std::time::Instant::now());
     }
 
-    fn apply_buffer_update_at(&mut self, update: OptimisticUpdate, now: std::time::Instant) {
+    fn apply_optimistic_update_at(&mut self, update: OptimisticUpdate, now: std::time::Instant) {
         self.update(now, |state| match update {
             OptimisticUpdate::Clear => state.clear_optimistic(),
             OptimisticUpdate::Patch(patch) => {
@@ -522,14 +522,14 @@ mod tests {
         let fetched_at = Instant::now();
         let mut player = player(true, Some(stored_progress()), fetched_at);
 
-        player.apply_buffer_update_at(
+        player.apply_optimistic_update_at(
             patch(PlaybackMetadataPatch {
                 is_playing: Some(false),
                 ..PlaybackMetadataPatch::default()
             }),
             fetched_at + secs(3),
         );
-        player.apply_buffer_update_at(
+        player.apply_optimistic_update_at(
             patch(PlaybackMetadataPatch {
                 is_playing: Some(true),
                 ..PlaybackMetadataPatch::default()
@@ -549,7 +549,7 @@ mod tests {
         let mut player = player(true, Some(stored_progress()), fetched_at);
         player.set_playing_at(false, fetched_at + secs(5));
 
-        player.apply_buffer_update_at(OptimisticUpdate::Clear, fetched_at + secs(600));
+        player.apply_optimistic_update_at(OptimisticUpdate::Clear, fetched_at + secs(600));
 
         assert_eq!(
             progress_at(&player, fetched_at + secs(601)),
@@ -629,7 +629,7 @@ mod tests {
     fn external_pause_is_adopted_once_the_local_change_is_past_the_grace_window() {
         let fetched_at = Instant::now();
         let mut player = player(false, Some(stored_progress()), fetched_at);
-        player.apply_buffer_update_at(
+        player.apply_optimistic_update_at(
             patch(PlaybackMetadataPatch {
                 is_playing: Some(true),
                 ..PlaybackMetadataPatch::default()
@@ -653,7 +653,7 @@ mod tests {
     fn fresh_local_pause_survives_a_lagging_refresh() {
         let fetched_at = Instant::now();
         let mut player = player(true, Some(stored_progress()), fetched_at);
-        player.apply_buffer_update_at(
+        player.apply_optimistic_update_at(
             patch(PlaybackMetadataPatch {
                 is_playing: Some(false),
                 ..PlaybackMetadataPatch::default()
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn optimistic_snapshot_overrides_remote_metadata_in_current_playback() {
         let mut player = synced_player();
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+        player.apply_optimistic_update(patch(PlaybackMetadataPatch {
             is_playing: Some(false),
             volume: Some(80),
             shuffle_state: Some(true),
@@ -757,7 +757,7 @@ mod tests {
         let mut player = synced_player();
         player.set_playing(false);
 
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+        player.apply_optimistic_update(patch(PlaybackMetadataPatch {
             volume: Some(70),
             ..PlaybackMetadataPatch::default()
         }));
@@ -771,7 +771,7 @@ mod tests {
     fn patch_without_optimistic_snapshot_is_dropped() {
         let mut player = PlayerState::default();
 
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+        player.apply_optimistic_update(patch(PlaybackMetadataPatch {
             volume: Some(70),
             ..PlaybackMetadataPatch::default()
         }));
@@ -783,7 +783,7 @@ mod tests {
     fn clear_drops_the_optimistic_snapshot() {
         let mut player = synced_player();
 
-        player.apply_buffer_update(OptimisticUpdate::Clear);
+        player.apply_optimistic_update(OptimisticUpdate::Clear);
 
         assert_eq!(player.optimistic(), None);
         assert!(player.remote_playback().is_some());
@@ -885,7 +885,7 @@ mod tests {
     /// A synced player muted optimistically, with 50% as the volume to restore.
     fn muted_player() -> PlayerState {
         let mut player = synced_player();
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+        player.apply_optimistic_update(patch(PlaybackMetadataPatch {
             volume: Some(0),
             mute: Some(MuteChange::Mute { restore_volume: 50 }),
             ..PlaybackMetadataPatch::default()
@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn resync_without_mute_takes_the_remote_volume() {
         let mut player = synced_player();
-        player.apply_buffer_update(patch(PlaybackMetadataPatch {
+        player.apply_optimistic_update(patch(PlaybackMetadataPatch {
             volume: Some(90),
             ..PlaybackMetadataPatch::default()
         }));
