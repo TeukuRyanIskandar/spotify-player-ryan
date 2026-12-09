@@ -60,8 +60,8 @@ pub async fn execute_player_request<A: PlayerApi>(
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after
-/// each request that succeeds or panics. Failures and panics are logged and the queue
-/// moves on.
+/// every request, whether it succeeds, fails or panics (a failure or panic may come after
+/// an API call took effect). Failures and panics are logged and the queue moves on.
 pub async fn run_player_queue<A: PlayerApi>(
     api: &A,
     state: &SharedState,
@@ -79,7 +79,11 @@ pub async fn run_player_queue<A: PlayerApi>(
             .await;
         match handled {
             Ok(Ok(())) => on_handled(),
-            Ok(Err(err)) => tracing::error!("Failed to handle player request: {err:#}"),
+            Ok(Err(err)) => {
+                tracing::error!("Failed to handle player request: {err:#}");
+                // A multi-call plan may fail after an earlier call took effect, so resync.
+                on_handled();
+            }
             Err(panic) => {
                 tracing::error!("Player request panicked: {}", panic_message(panic.as_ref()));
                 // The panic may have come after an API call took effect, so resync the buffer.
@@ -168,6 +172,21 @@ mod tests {
         }
     }
 
+    /// Fails the second call of a request, after the first one took effect.
+    #[derive(Default)]
+    struct FailsSecondCallApi {
+        calls: Mutex<Vec<PlayerApiCall>>,
+    }
+
+    impl PlayerApi for FailsSecondCallApi {
+        async fn execute(&self, call: PlayerApiCall, _device_id: Option<&str>) -> Result<()> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(call);
+            anyhow::ensure!(calls.len() < 2, "simulated failure of the second call");
+            Ok(())
+        }
+    }
+
     fn playing() -> PlaybackMetadata {
         PlaybackMetadata {
             device_name: "speaker".to_string(),
@@ -197,7 +216,7 @@ mod tests {
 
     /// Queues `requests` back-to-back and runs the queue until it drains; returns how many
     /// requests succeeded.
-    async fn run(api: &RecordingApi, state: &SharedState, requests: Vec<PlayerRequest>) -> usize {
+    async fn run(api: &impl PlayerApi, state: &SharedState, requests: Vec<PlayerRequest>) -> usize {
         let (tx, rx) = flume::unbounded();
         for request in requests {
             tx.send(request).unwrap();
@@ -384,10 +403,34 @@ mod tests {
         )
         .await;
 
-        assert_eq!(handled, 1);
+        // Both requests refresh playback, the failed one included.
+        assert_eq!(handled, 2);
         assert!(matches!(
             &api.calls()[..],
             [(PlayerApiCall::Transfer { .. }, None)]
         ));
+    }
+
+    #[tokio::test]
+    async fn request_failing_after_an_earlier_call_refreshes_playback() {
+        let state = state_with(Some(playing()));
+        let api = FailsSecondCallApi::default();
+
+        let handled = run(
+            &api,
+            &state,
+            vec![PlayerRequest::StartPlayback(
+                crate::state::Playback::URIs(vec![], None),
+                Some(true),
+            )],
+        )
+        .await;
+
+        // `Start` took effect before `Shuffle` failed, so playback must be resynced.
+        assert!(matches!(
+            &api.calls.lock().unwrap()[..],
+            [PlayerApiCall::Start(_), PlayerApiCall::Shuffle(true)]
+        ));
+        assert_eq!(handled, 1);
     }
 }
