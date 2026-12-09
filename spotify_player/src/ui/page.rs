@@ -456,11 +456,14 @@ fn render_queue_fallback_page(
         frame,
         rect,
     );
-    let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    let tracks = {
+        let player = state.player.read();
+        crate::client::queue_jump::queue_tracks(crate::client::queue_jump::shown_queue(&player))
+    };
     // Hidden items (Episodes, local files) count as nothing to show. A search hiding every
     // row keeps the empty table, as on other track tables.
     if tracks.is_empty() {
-        frame.render_widget(Paragraph::new("No queued songs to show"), rect);
+        frame.render_widget(Paragraph::new("No queued tracks to show"), rect);
         return;
     }
     let data = state.data.read();

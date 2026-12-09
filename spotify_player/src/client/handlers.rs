@@ -33,13 +33,17 @@ pub async fn start_client_handler(
         let state = state.clone();
         let client = client.clone();
         async move {
-            super::player_queue::run_player_queue(&client, &state, &player_sub, |request| {
-                client.update_playback_non_blocking(&state);
-                // FORK: upstream has no queue jumps; keep while `client::queue_jump` exists.
-                if let super::PlayerRequest::SkipForward { target, .. } = request {
-                    super::queue_jump::check_landing(&state, target.clone());
-                }
-            })
+            // FORK: upstream has no queue jumps; keep while `client::queue_jump` exists.
+            let landing_checks = super::queue_jump::LandingChecks::default();
+            super::player_queue::run_player_queue(
+                &client,
+                &state,
+                &player_sub,
+                |request, outcome| {
+                    client.update_playback_non_blocking(&state);
+                    landing_checks.handled(&state, request, outcome);
+                },
+            )
             .await;
         }
     });

@@ -1,9 +1,14 @@
 //! FORK-owned: the Queue shown on the current-playing page when playback has no Context,
 //! and Queue Jumps to its rows.
 
-use rspotify::model::{CurrentUserQueue, PlayableItem, TrackId};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
-use super::PlayerRequest;
+use rspotify::model::{CurrentUserQueue, FullTrack, PlayableItem, TrackId};
+
+use super::{player_queue::Outcome, PlayerRequest};
 use crate::state::{ContextPageType, PageState, PlayerState, SharedState, Track};
 
 /// Title of the current-playing page while it shows the Queue.
@@ -59,6 +64,13 @@ pub fn queue_rows(queue: Option<&CurrentUserQueue>) -> Vec<QueueRow> {
         .collect()
 }
 
+/// The Queue the queue page shows: none while nothing plays, as the last fetched one may be
+/// long out of date.
+pub fn shown_queue(player: &PlayerState) -> Option<&CurrentUserQueue> {
+    player.currently_playing()?;
+    player.queue.as_ref()
+}
+
 /// How a queue jump sends its skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipRoute {
@@ -82,25 +94,26 @@ pub fn skip_route(
 /// The most skips a queue jump sends over the Web API; Spotify rate-limits rapid skips.
 pub const MAX_WEB_API_SKIPS: usize = 20;
 
-/// How many skips a queue jump to `row` takes: one per queue item up to and including it,
-/// hidden items included.
-pub fn skips_to(row: &QueueRow) -> usize {
-    row.queue_index + 1
-}
-
-/// A queue jump refused for needing more than [`MAX_WEB_API_SKIPS`] over the Web API.
+/// Why a Queue Jump sent nothing.
 #[derive(Debug)]
-pub struct JumpRefused {
-    skips: usize,
+pub enum JumpRefused {
+    /// It needs more than [`MAX_WEB_API_SKIPS`] skips over the Web API.
+    TooLong { skips: usize },
+    /// Its target is no longer in the Queue.
+    NotQueued { target: TrackId<'static> },
 }
 
 impl std::fmt::Display for JumpRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Cannot jump {} songs ahead: queue jumps over the Web API are limited to {MAX_WEB_API_SKIPS}",
-            self.skips
-        )
+        match self {
+            Self::TooLong { skips } => write!(
+                f,
+                "Cannot jump {skips} tracks ahead: queue jumps over the Web API are limited to {MAX_WEB_API_SKIPS}"
+            ),
+            Self::NotQueued { target } => {
+                write!(f, "Cannot jump to {target}: it is no longer in the queue")
+            }
+        }
     }
 }
 
@@ -109,76 +122,108 @@ impl std::error::Error for JumpRefused {}
 /// Errors when a queue jump of `skips` is too long for `route`.
 pub fn check_skip_limit(route: SkipRoute, skips: usize) -> Result<(), JumpRefused> {
     if route == SkipRoute::WebApi && skips > MAX_WEB_API_SKIPS {
-        return Err(JumpRefused { skips });
+        return Err(JumpRefused::TooLong { skips });
     }
     Ok(())
 }
 
-/// What a queue jump to a row should do.
-#[derive(Debug)]
-pub enum JumpPlan {
-    /// Send this request.
-    Jump(PlayerRequest),
-    /// The Queue was fetched for another song than the one playing now, so its skip counts
-    /// are wrong: re-fetch it instead of jumping.
-    StaleQueue,
-}
-
-/// Plans a queue jump to `row` of `queue` while `playing` plays.
-pub fn plan_jump(
-    queue: &CurrentUserQueue,
-    playing: Option<&PlayableItem>,
-    row: &QueueRow,
-) -> JumpPlan {
-    let queue_is_current = match (queue.currently_playing.as_ref(), playing) {
-        (Some(queued), Some(playing)) => same_item(queued, playing),
-        _ => false,
-    };
-    if !queue_is_current {
-        return JumpPlan::StaleQueue;
-    }
-    JumpPlan::Jump(PlayerRequest::SkipForward {
-        skips: skips_to(row),
+/// The Queue Jump to `row`, resolved against a fresh Queue when it runs.
+pub fn jump_to(row: &QueueRow) -> PlayerRequest {
+    PlayerRequest::SkipForward {
         target: row.track.id.clone(),
-    })
+        queue_index: row.queue_index,
+    }
 }
 
-fn same_item(a: &PlayableItem, b: &PlayableItem) -> bool {
-    match (a, b) {
-        // Local files have no id.
-        (PlayableItem::Track(a), PlayableItem::Track(b)) if a.id.is_none() && b.id.is_none() => {
-            a.name == b.name && a.duration == b.duration
-        }
-        _ => a.id().is_some() && a.id() == b.id(),
+/// How many skips a queue jump to `target` takes in a freshly fetched `queue`: one per item up
+/// to and including the target, hidden items included. If `target` is queued more than once,
+/// the occurrence nearest `queue_index` (its position when it was chosen) is used. `None` if
+/// `target` is not queued.
+pub fn resolve_skips(
+    queue: &CurrentUserQueue,
+    target: &TrackId,
+    queue_index: usize,
+) -> Option<usize> {
+    queue
+        .queue
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| match item {
+            PlayableItem::Track(track) => track_id(track) == Some(target),
+            _ => false,
+        })
+        .min_by_key(|(index, _)| index.abs_diff(queue_index))
+        .map(|(index, _)| index + 1)
+}
+
+/// The id a Track is known by in this app: the one Spotify relinked it from, if any, as in
+/// `Track::try_from_full_track`.
+fn track_id(track: &FullTrack) -> Option<&TrackId<'static>> {
+    #[allow(deprecated)]
+    match &track.linked_from {
+        Some(link) => link.id.as_ref(),
+        None => track.id.as_ref(),
     }
 }
 
 /// Whether a queue jump to `target` landed, given what plays after it.
 pub fn landed_on(target: &TrackId, playing: Option<&PlayableItem>) -> bool {
-    matches!(playing, Some(PlayableItem::Track(track)) if track.id.as_ref() == Some(target))
+    matches!(playing, Some(PlayableItem::Track(track)) if track_id(track) == Some(target))
 }
 
-/// Logs a warning if, once playback has refreshed, a queue jump to `target` didn't land on it
-/// (Spotify may drop, merge or rate-limit rapid skips).
-pub fn check_landing(state: &SharedState, target: TrackId<'static>) {
-    // After the refreshes `AppClient::update_playback_non_blocking` makes 1s and 3s after a
-    // player request.
-    const DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The target of `request` whose landing to check: only a Queue Jump that ran to the end.
+fn landing_to_check(request: &PlayerRequest, outcome: Outcome) -> Option<&TrackId<'static>> {
+    match (request, outcome) {
+        (PlayerRequest::SkipForward { target, .. }, Outcome::Succeeded) => Some(target),
+        _ => None,
+    }
+}
 
-    let state = state.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(DELAY).await;
-        let player = state.player.read();
-        let playing = player.currently_playing();
-        if !landed_on(&target, playing) {
-            let playing = match playing {
-                Some(PlayableItem::Track(track)) => track.name.as_str(),
-                Some(PlayableItem::Episode(episode)) => episode.name.as_str(),
-                _ => "nothing",
-            };
-            tracing::warn!("Queue jump to {target} landed on {playing} instead");
-        }
-    });
+/// Whether a jump to `target` should be reported as missed, given what plays at check time
+/// and how many player requests were handled after it.
+fn missed_landing(
+    target: &TrackId,
+    playing: Option<&PlayableItem>,
+    requests_since_jump: u64,
+) -> bool {
+    requests_since_jump == 0 && !landed_on(target, playing)
+}
+
+/// Warns when a Queue Jump didn't land on its target once playback has refreshed (Spotify
+/// may drop, merge or rate-limit rapid skips), unless another player request was handled
+/// in the meantime.
+#[derive(Debug, Clone, Default)]
+pub struct LandingChecks {
+    handled: Arc<AtomicU64>,
+}
+
+impl LandingChecks {
+    /// Call for every handled player request.
+    pub fn handled(&self, state: &SharedState, request: &PlayerRequest, outcome: Outcome) {
+        // After the refreshes `AppClient::update_playback_non_blocking` makes 1s and 3s after a
+        // player request.
+        const DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
+        let handled_at_jump = self.handled.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(target) = landing_to_check(request, outcome) else {
+            return;
+        };
+        let (state, target, handled) = (state.clone(), target.clone(), self.handled.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(DELAY).await;
+            let requests_since_jump = handled.load(Ordering::SeqCst) - handled_at_jump;
+            let player = state.player.read();
+            let playing = player.currently_playing();
+            if missed_landing(&target, playing, requests_since_jump) {
+                let playing = match playing {
+                    Some(PlayableItem::Track(track)) => track.name.as_str(),
+                    Some(PlayableItem::Episode(episode)) => episode.name.as_str(),
+                    _ => "nothing",
+                };
+                tracing::warn!("Queue jump to {target} landed on {playing} instead");
+            }
+        });
+    }
 }
 
 /// The Tracks of [`queue_rows`], in the same order.
@@ -312,48 +357,17 @@ mod tests {
     }
 
     #[test]
-    fn jumping_to_the_first_row_skips_once() {
-        let queue = queue(vec![track("a", Some("1111111111111111111111"))]);
-        let rows = queue_rows(Some(&queue));
-
-        assert_eq!(skips_to(&rows[0]), 1);
-    }
-
-    #[test]
-    fn jumping_counts_the_hidden_items_before_the_row() {
-        let queue = queue(vec![
-            episode("podcast"),
-            track("local", None),
-            track("a", Some("1111111111111111111111")),
-        ]);
-        let rows = queue_rows(Some(&queue));
-
-        assert_eq!(skips_to(&rows[0]), 3);
-    }
-
-    fn row_at(queue_index: usize) -> QueueRow {
-        let mut items: Vec<_> = (0..queue_index).map(|_| episode("hidden")).collect();
-        items.push(track("target", Some("1111111111111111111111")));
-        let rows = queue_rows(Some(&queue(items)));
-        assert_eq!(rows.len(), 1);
-        rows.into_iter().next().unwrap()
-    }
-
-    #[test]
     fn web_api_jump_of_twenty_skips_is_allowed() {
-        let skips = skips_to(&row_at(19));
-
-        assert_eq!(skips, 20);
-        assert!(check_skip_limit(SkipRoute::WebApi, skips).is_ok());
+        assert!(check_skip_limit(SkipRoute::WebApi, 20).is_ok());
     }
 
     #[test]
     fn web_api_jump_of_twenty_one_skips_is_refused() {
-        let err = check_skip_limit(SkipRoute::WebApi, skips_to(&row_at(20))).unwrap_err();
+        let err = check_skip_limit(SkipRoute::WebApi, 21).unwrap_err();
 
         assert_eq!(
             err.to_string(),
-            "Cannot jump 21 songs ahead: queue jumps over the Web API are limited to 20"
+            "Cannot jump 21 tracks ahead: queue jumps over the Web API are limited to 20"
         );
     }
 
@@ -381,72 +395,42 @@ mod tests {
 
     const A_ID: &str = "1111111111111111111111";
 
-    fn jump_to_first_row(queue: &CurrentUserQueue, playing: Option<&PlayableItem>) -> JumpPlan {
-        let rows = queue_rows(Some(queue));
-        plan_jump(queue, playing, &rows[0])
-    }
-
     #[test]
-    fn jump_skips_to_the_row_and_names_it_as_the_target() {
+    fn jump_to_a_row_names_its_target_and_queue_index() {
         let queue = queue(vec![episode("podcast"), track("a", Some(A_ID))]);
-        let playing = track("now", Some(NOW_ID));
+        let rows = queue_rows(Some(&queue));
 
-        let JumpPlan::Jump(PlayerRequest::SkipForward { skips, target }) =
-            jump_to_first_row(&queue, Some(&playing))
+        let PlayerRequest::SkipForward {
+            target,
+            queue_index,
+        } = jump_to(&rows[0])
         else {
-            panic!("expected a jump");
+            panic!("expected a queue jump");
         };
-        assert_eq!(skips, 2);
         assert_eq!(rspotify::prelude::Id::id(&target), A_ID);
+        assert_eq!(queue_index, 1);
+    }
+
+    fn player_with_queue(playing: Option<PlayableItem>) -> PlayerState {
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback_context(true, None, playing)));
+        player.queue = Some(queue(vec![track("a", Some(A_ID))]));
+        player
     }
 
     #[test]
-    fn jump_is_held_back_when_the_queue_is_from_an_earlier_song() {
-        let queue = queue(vec![track("a", Some(A_ID))]);
-        let playing = track("next", Some("2222222222222222222222"));
+    fn queue_is_shown_while_something_plays() {
+        let player = player_with_queue(Some(track("now", Some(NOW_ID))));
 
-        assert!(matches!(
-            jump_to_first_row(&queue, Some(&playing)),
-            JumpPlan::StaleQueue
-        ));
+        assert_eq!(queue_rows(shown_queue(&player)).len(), 1);
     }
 
     #[test]
-    fn jump_is_held_back_when_nothing_is_playing() {
-        let queue = queue(vec![track("a", Some(A_ID))]);
-
-        assert!(matches!(
-            jump_to_first_row(&queue, None),
-            JumpPlan::StaleQueue
-        ));
-    }
-
-    #[test]
-    fn jump_from_a_local_file_matches_the_queue_by_name() {
-        let mut queue = queue(vec![track("a", Some(A_ID))]);
-        queue.currently_playing = Some(track("local", None));
-
-        assert!(matches!(
-            jump_to_first_row(&queue, Some(&track("local", None))),
-            JumpPlan::Jump(_)
-        ));
-        assert!(matches!(
-            jump_to_first_row(&queue, Some(&track("other local", None))),
-            JumpPlan::StaleQueue
-        ));
-    }
-
-    #[test]
-    fn jump_of_more_than_twenty_skips_is_still_sent() {
-        // Whether it is refused depends on the device, which the player queue checks.
-        let mut items: Vec<_> = (0..20).map(|_| episode("hidden")).collect();
-        items.push(track("a", Some(A_ID)));
-        let queue = queue(items);
-
-        assert!(matches!(
-            jump_to_first_row(&queue, Some(&track("now", Some(NOW_ID)))),
-            JumpPlan::Jump(PlayerRequest::SkipForward { skips: 21, .. })
-        ));
+    fn queue_is_not_shown_while_nothing_plays() {
+        assert!(queue_rows(shown_queue(&player_with_queue(None))).is_empty());
+        let mut stopped = player_with_queue(None);
+        stopped.resync_remote_playback(None);
+        assert!(shown_queue(&stopped).is_none());
     }
 
     #[test]
@@ -461,6 +445,123 @@ mod tests {
         assert_eq!(skip_route(Some("phone"), None), SkipRoute::WebApi);
         assert_eq!(skip_route(None, Some("dev-1")), SkipRoute::WebApi);
         assert_eq!(skip_route(None, None), SkipRoute::WebApi);
+    }
+
+    const B_ID: &str = "2222222222222222222222";
+
+    fn target() -> TrackId<'static> {
+        TrackId::from_id(A_ID).unwrap()
+    }
+
+    #[test]
+    fn jump_counts_skips_in_the_fresh_queue_after_an_insert_before_the_target() {
+        // Chosen at index 0; a Track queued since then sits ahead of it.
+        let fresh = queue(vec![track("b", Some(B_ID)), track("a", Some(A_ID))]);
+
+        assert_eq!(resolve_skips(&fresh, &target(), 0), Some(2));
+    }
+
+    #[test]
+    fn jump_counts_hidden_items_before_the_target() {
+        let fresh = queue(vec![
+            episode("podcast"),
+            track("local", None),
+            track("a", Some(A_ID)),
+        ]);
+
+        assert_eq!(resolve_skips(&fresh, &target(), 2), Some(3));
+    }
+
+    #[test]
+    fn jump_to_a_track_queued_twice_uses_the_occurrence_nearest_the_chosen_row() {
+        let fresh = queue(vec![
+            track("a", Some(A_ID)),
+            track("b", Some(B_ID)),
+            track("b", Some(B_ID)),
+            track("a", Some(A_ID)),
+        ]);
+
+        assert_eq!(resolve_skips(&fresh, &target(), 0), Some(1));
+        assert_eq!(resolve_skips(&fresh, &target(), 3), Some(4));
+        // Both one away: the earlier one wins.
+        assert_eq!(resolve_skips(&fresh, &target(), 2), Some(4));
+        assert_eq!(resolve_skips(&fresh, &target(), 1), Some(1));
+    }
+
+    #[test]
+    fn jump_to_a_track_no_longer_queued_has_no_skips() {
+        let fresh = queue(vec![track("b", Some(B_ID))]);
+
+        assert_eq!(resolve_skips(&fresh, &target(), 0), None);
+    }
+
+    /// `item` as the Web API returns it when Spotify relinked `from_id` to it.
+    fn relinked(mut item: PlayableItem, from_id: &str) -> PlayableItem {
+        if let PlayableItem::Track(track) = &mut item {
+            #[allow(deprecated)]
+            {
+                track.linked_from = Some(rspotify::model::TrackLink {
+                    external_urls: std::collections::HashMap::new(),
+                    href: String::new(),
+                    id: Some(TrackId::from_id(from_id).unwrap().into_static()),
+                    r#type: rspotify::model::Type::Track,
+                    uri: format!("spotify:track:{from_id}"),
+                });
+            }
+        }
+        item
+    }
+
+    #[test]
+    fn jump_finds_a_relinked_target_by_its_original_id() {
+        // The row was built from the original id, as `Track::try_from_full_track` does.
+        let fresh = queue(vec![relinked(track("a", Some(B_ID)), A_ID)]);
+        let rows = queue_rows(Some(&fresh));
+
+        assert_eq!(rspotify::prelude::Id::id(&rows[0].track.id), A_ID);
+        assert_eq!(resolve_skips(&fresh, &target(), 0), Some(1));
+        assert_eq!(
+            resolve_skips(&fresh, &TrackId::from_id(B_ID).unwrap(), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn jump_landed_on_a_relinked_target() {
+        let playing = relinked(track("a", Some(B_ID)), A_ID);
+
+        assert!(landed_on(&target(), Some(&playing)));
+        assert!(!landed_on(&TrackId::from_id(B_ID).unwrap(), Some(&playing)));
+    }
+
+    fn jump_to_a() -> PlayerRequest {
+        PlayerRequest::SkipForward {
+            target: target(),
+            queue_index: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_jump_that_ran_to_the_end_has_its_landing_checked() {
+        assert!(landing_to_check(&jump_to_a(), Outcome::Succeeded).is_some());
+        assert!(landing_to_check(&jump_to_a(), Outcome::Failed).is_none());
+        assert!(landing_to_check(&PlayerRequest::NextTrack, Outcome::Succeeded).is_none());
+    }
+
+    #[test]
+    fn a_jump_that_missed_its_target_is_reported() {
+        let playing = track("b", Some(B_ID));
+
+        assert!(missed_landing(&target(), Some(&playing), 0));
+        assert!(!missed_landing(&target(), Some(&track("a", Some(A_ID))), 0));
+    }
+
+    #[test]
+    fn a_missed_landing_is_not_reported_after_another_player_request() {
+        // e.g. the user pressed next after the jump.
+        let playing = track("b", Some(B_ID));
+
+        assert!(!missed_landing(&target(), Some(&playing), 1));
     }
 
     #[test]

@@ -6,12 +6,12 @@ use crate::state::{
 /// A request that modifies the player's playback
 pub enum PlayerRequest {
     NextTrack,
-    // FORK: skips forward `skips` songs so `target` plays, for a queue jump
-    // (`client::queue_jump`). Upstream has no such request. Keep while `client::queue_jump`
-    // exists.
+    // FORK: a Queue Jump to `target`, chosen at `queue_index` in the Queue; `player_queue`
+    // resolves its skips against a fresh Queue (`client::queue_jump`). Upstream has no such
+    // request. Keep while `client::queue_jump` exists.
     SkipForward {
-        skips: usize,
         target: TrackId<'static>,
+        queue_index: usize,
     },
     PreviousTrack,
     Resume,

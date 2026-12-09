@@ -79,14 +79,16 @@ Code name: `PlayerState::queue` (`CurrentUserQueue`, rspotify).
 _Avoid_: custom queue, up next
 
 **Queue Jump**:
-Playing a song further down the Queue by skipping forward until it plays, so the Queue
-items after it are kept. Hidden items before it (Episodes, local files) count as skips.
-When the Integrated Player is the active Device, a Queue Jump skips locally on it, with no
-limit. Otherwise it skips over the Web API, at most 20 times; a longer one is refused. A Queue
-fetched for another song than the one playing is out of date: the jump is not sent and the
-Queue is re-fetched instead.
-Code name: `client::queue_jump` (`plan_jump`, `skip_route`, `check_skip_limit`,
-`MAX_WEB_API_SKIPS`), sent as `PlayerRequest::SkipForward { skips, target }` and routed in
+Playing a Track further down the Queue by skipping forward until it plays, so the Queue
+items after it are kept. When it runs, it fetches the Queue again and counts its skips there:
+one per item up to and including the target, hidden items (Episodes, local files) included;
+a target queued twice uses the occurrence nearest the chosen row. A target no longer queued
+is not jumped to. When the Integrated Player is the active Device, a Queue Jump skips locally
+on it, with no limit. Otherwise it skips over the Web API, at most 20 times; a longer one is
+refused.
+Code name: `client::queue_jump` (`jump_to`, `resolve_skips`, `skip_route`,
+`check_skip_limit`, `MAX_WEB_API_SKIPS`, `LandingChecks`), sent as
+`PlayerRequest::SkipForward { target, queue_index }` and resolved and routed in
 `player_queue::execute_player_request`.
 _Avoid_: play from queue, queue play
 

@@ -20,7 +20,10 @@ pub fn handle_action_for_focused_context_page(
     // without a Context they act on the Queue fallback's rows. Keep while
     // `client::queue_jump` exists.
     if crate::client::queue_jump::shows_queue(ui.current_page(), &state.player.read()) {
-        let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+        let tracks = {
+            let player = state.player.read();
+            crate::client::queue_jump::queue_tracks(crate::client::queue_jump::shown_queue(&player))
+        };
         let data = state.data.read();
         return handle_action_for_selected_item(
             action,
@@ -250,32 +253,19 @@ fn handle_command_for_queue_fallback(
         return Ok(true);
     }
     if command == Command::ChooseSelected {
-        let plan = {
+        let request = {
             let player = state.player.read();
-            let Some(queue) = player.queue.as_ref() else {
-                return Ok(false);
-            };
-            let rows = queue_jump::queue_rows(Some(queue));
-            let Some(selected) = ui.current_page_mut().selected() else {
-                return Ok(false);
-            };
+            let rows = queue_jump::queue_rows(queue_jump::shown_queue(&player));
+            let selected = ui.current_page_mut().selected().unwrap_or_default();
             let Some(row) = ui.search_filtered_items(&rows).get(selected).copied() else {
                 return Ok(false);
             };
-            queue_jump::plan_jump(queue, player.currently_playing(), row)
+            queue_jump::jump_to(row)
         };
-        match plan {
-            queue_jump::JumpPlan::Jump(request) => {
-                client_pub.send(ClientRequest::Player(request))?;
-            }
-            queue_jump::JumpPlan::StaleQueue => {
-                tracing::warn!("Queue jump not sent: the queue was out of date, refreshing it");
-                client_pub.send(ClientRequest::GetCurrentUserQueue)?;
-            }
-        }
+        client_pub.send(ClientRequest::Player(request))?;
         return Ok(true);
     }
-    let tracks = queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    let tracks = queue_jump::queue_tracks(queue_jump::shown_queue(&state.player.read()));
     let data = state.data.read();
     handle_command_for_track_table_window(command, client_pub, None, &tracks, &data, ui, state)
 }
@@ -797,16 +787,13 @@ mod tests {
         }
     }
 
-    /// Playing `playing`, with a Queue fetched while `queued_now` played and `a` up next.
-    fn player(playing: &str, queued_now: &str) -> PlayerState {
+    /// Playing `playing`, with `a` up next in the Queue.
+    fn player(playing: Option<&str>) -> PlayerState {
         let mut player = PlayerState::default();
-        player.resync_remote_playback(Some(playback_context(
-            true,
-            None,
-            Some(track("playing", Some(playing))),
-        )));
+        let item = playing.map(|id| track("playing", Some(id)));
+        player.resync_remote_playback(Some(playback_context(true, None, item)));
         player.queue = Some(rspotify::model::CurrentUserQueue {
-            currently_playing: Some(track("queued now", Some(queued_now))),
+            currently_playing: playing.map(|id| track("playing", Some(id))),
             queue: vec![track("a", Some(A_ID))],
         });
         player
@@ -828,7 +815,7 @@ mod tests {
     fn browse_page_waiting_for_its_id_ignores_commands_without_panicking() {
         let album = ContextId::Album(AlbumId::from_id(A_ID).unwrap());
         let state = state_with(
-            player(NOW_ID, NOW_ID),
+            player(Some(NOW_ID)),
             PageState::Context {
                 id: None,
                 context_page_type: ContextPageType::Browsing(album),
@@ -848,7 +835,7 @@ mod tests {
 
     #[test]
     fn choosing_a_queue_row_sends_a_queue_jump() {
-        let state = state_with(player(NOW_ID, NOW_ID), queue_fallback_page());
+        let state = state_with(player(Some(NOW_ID)), queue_fallback_page());
         state.ui.lock().current_page_mut().select(0);
 
         let (handled, sent) = handle(&state, Command::ChooseSelected);
@@ -858,7 +845,7 @@ mod tests {
             matches!(
                 &sent[..],
                 [ClientRequest::Player(PlayerRequest::SkipForward {
-                    skips: 1,
+                    queue_index: 0,
                     ..
                 })]
             ),
@@ -867,36 +854,49 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_row_of_an_out_of_date_queue_refreshes_it_instead() {
-        let state = state_with(player(NOW_ID, A_ID), queue_fallback_page());
-        state.ui.lock().current_page_mut().select(0);
+    fn choosing_without_a_selected_row_jumps_to_the_first_row() {
+        let state = state_with(player(Some(NOW_ID)), queue_fallback_page());
 
         let (handled, sent) = handle(&state, Command::ChooseSelected);
 
         assert!(handled);
         assert!(
-            matches!(&sent[..], [ClientRequest::GetCurrentUserQueue]),
+            matches!(
+                &sent[..],
+                [ClientRequest::Player(PlayerRequest::SkipForward {
+                    queue_index: 0,
+                    ..
+                })]
+            ),
             "{sent:?}"
         );
     }
 
     #[test]
-    fn choosing_without_a_selected_row_is_not_handled() {
-        let state = state_with(player(NOW_ID, NOW_ID), queue_fallback_page());
+    fn choosing_a_row_past_the_end_is_not_handled() {
+        let state = state_with(player(Some(NOW_ID)), queue_fallback_page());
+        state.ui.lock().current_page_mut().select(1);
 
         let (handled, sent) = handle(&state, Command::ChooseSelected);
+
         assert!(!handled);
         assert!(sent.is_empty());
+    }
 
-        state.ui.lock().current_page_mut().select(1);
+    #[test]
+    fn choosing_while_nothing_plays_is_not_handled() {
+        let state = state_with(player(None), queue_fallback_page());
+        state.ui.lock().current_page_mut().select(0);
+
         let (handled, sent) = handle(&state, Command::ChooseSelected);
+
         assert!(!handled);
         assert!(sent.is_empty());
     }
 
     #[test]
     fn choosing_on_an_unloaded_queue_is_not_handled() {
-        let mut player = player(NOW_ID, NOW_ID);
+        let mut player = player(Some(NOW_ID));
         player.queue = None;
         let state = state_with(player, queue_fallback_page());
         state.ui.lock().current_page_mut().select(0);

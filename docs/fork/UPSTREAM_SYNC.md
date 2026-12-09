@@ -98,10 +98,11 @@ in `client/mod.rs`, the initial table state in `event/mod.rs`
 `handle_command_for_queue_fallback` and the fork-added `tests` module in
 `event/window.rs`. All three branches ask `queue_jump::shows_queue`, so other pages without
 an id keep upstream's behaviour. `ChooseSelected` sends a Queue Jump as the
-`PlayerRequest::SkipForward { skips, target }` variant in `client/request.rs`, and the
-`run_player_queue` closure in `client/handlers.rs` (`start_client_handler`) passes a
-jump's `target` to `queue_jump::check_landing`. The fork-owned `player_queue.rs` implements
-`PlayerApi::integrated_device_id` and `skip_locally` for `AppClient` (`streaming` only) by
+`PlayerRequest::SkipForward { target, queue_index }` variant in `client/request.rs`, and the
+`run_player_queue` closure in `client/handlers.rs` (`start_client_handler`) hands every
+handled player request and its outcome to `queue_jump::LandingChecks`. The fork-owned
+`player_queue.rs` implements `PlayerApi::current_queue` for `AppClient` with upstream's
+`current_user_queue`, and `integrated_device_id` and `skip_locally` (`streaming` only) by
 reading upstream's `AppClient::stream_conn` and `spotify.session()`; if upstream renames or
 restructures those, update that impl.
 `README.md` describes `g space` and Enter-to-jump accordingly. Upstream's `CustomQueue` / `custom-queue-plans` work may take over queueing:
@@ -110,9 +111,16 @@ on each sync, check whether it does, and if so revisit this fallback rather than
 `spotify_player/src/client/mod.rs` re-fetches the queue after an add to it: the
 `AppClient::refresh_queue_after_add` helper and its calls in the `AddPlayableToQueue` and
 `AddAlbumToQueue` arms of `handle_request`; the `AddAlbumToQueue` arm also stops at a failed
-add without `?` so the re-fetch still runs. Upstream re-fetches only on a song change. If
-upstream starts re-fetching after an add, drop the helper and both calls and restore
-upstream's `?` loop.
+add without `?` so the re-fetch still runs. Upstream re-fetches only when another Playable
+starts. If upstream starts re-fetching after an add, drop the helper and both calls and
+restore upstream's `?` loop.
+
+Every Queue fetch stores its result through the fork-owned
+`spotify_player/src/state/queue_fetch.rs` (`fetch_queue`), which drops a fetch that finished
+after one that started later. Its hooks: the `mod`/`pub use` lines in `state/mod.rs`, the
+`PlayerState::queue_fetches` field in `state/player.rs`, the `GetCurrentUserQueue` arm and
+`refresh_queue_after_add` in `client/mod.rs`, and the Queue Jump's fetch in `player_queue.rs`.
+If upstream adds another write to `PlayerState::queue`, route it through `fetch_queue` too.
 
 To list every fork delta, marked or not:
 
