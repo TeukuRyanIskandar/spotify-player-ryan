@@ -26,6 +26,7 @@ Goal: make every later upstream pull cheaper.
 1. `git config rerere.enabled true` in the clone (records conflict resolutions).
 2. Add `// FORK:` markers to the existing fork edits in upstream-owned files:
    - `src/client/spotify.rs`: fallback block (`is_gateway_error` .. `read_error_body`).
+     (Phase 4 moved it to `src/client/fallback_policy.rs`.)
    - `src/client/middleware.rs`: `rebuild_response` extraction.
    - `src/streaming.rs:100–105, :176`: librespot-rev-dependent changes. Comment must say
      "revert together with the `[patch.crates-io] librespot` entry in Cargo.toml".
@@ -190,7 +191,8 @@ Also landed on this branch:
   presses within one round trip now add up. An unknown buffered volume plans a no-op.
   CLI absolute `volume` still sends `Volume`.
 - Panic isolation: `run_player_queue` catches a panic from one request (`catch_unwind`
-  in place, not a spawned task, so order is kept), logs it and goes on.
+  in place, not a spawned task, so order is kept), logs it, refreshes playback
+  (`on_handled`, since an API call may already have taken effect) and goes on.
 
 Accepted behaviour change: a request sent while a `StartPlayback`/`TransferPlayback` is
 in flight (e.g. `Next` or `PlayPause` pressed right after picking a track or device)
@@ -231,6 +233,44 @@ Branch: `refactor/fallback-policy-module`
   cases stay with `WebApiClient`.
 - Result: upstream's `WebApiClient` diff shrinks to the `route` helper + one module
   import, both `// FORK:`-marked.
+
+Landed shape (fork-owned `client/fallback_policy.rs`). The module's only interface is
+`route`; `decide` is its internal, unit-tested seam:
+```rust
+/// Runs `call` with `primary`; on error, if `decide` allows it, once more with `fallback`.
+pub(super) async fn route<'a, C, F, Fut>(primary: &'a C, fallback: Option<&'a C>,
+    method: Method, url: &str, call: F) -> ClientResult<String>
+where F: Fn(&'a C) -> Fut, Fut: Future<Output = ClientResult<String>>;
+
+enum FallbackDecision { Fallback, Return(Reason) }
+enum Reason { ServerErrorOnMutation, NotRetryable, PlayerError, PlayerCommand }
+fn decide(method: &Method, url: &str, status: StatusCode, body: Option<&ErrorBody>)
+    -> FallbackDecision;
+/// Unwraps the `ClientError`, reads the body of 4xx responses only, applies `decide`
+/// and logs; `Ok` => retry, `Err` => the error to return (body still readable).
+async fn evaluate(method: &Method, url: &str, error: ClientError) -> Result<(), ClientError>;
+```
+Differences from the plan:
+- `route` is a generic free function in the fork module, not a `WebApiClient` method,
+  so `spotify.rs` keeps no fork logic. It is generic over the client type `C`, which
+  ties the closure's future to the client borrow `'a` without a higher-ranked bound.
+  `maybe_async` didn't get in the way: the crate builds rspotify in async mode, and
+  `route` is a plain `async fn` called from inside the `#[maybe_async]` impl. A
+  `macro_rules!` helper wasn't needed. (If the fork ever enables rspotify's sync mode,
+  `route` needs a sync twin.)
+- `evaluate` also logs and returns `()`, so `FallbackDecision` and `ErrorBody` stay private.
+- `spotify.rs` was reset to upstream and then given only the marked hooks: the
+  rspotify import (drops `HttpError`/`ClientError`, used only by upstream's removed
+  `fallback_status`), the module import, four `route` calls, and a nested
+  `fallback_routing` test module. The ncspot-only GET shortcut is upstream's and stays
+  in `api_get`. Upstream's 7 tests are back to upstream's text (`server_error_does_not_use_fallback`
+  again only asserts `is_err`; `decide` covers the 500 status).
+- Tests: 21 → 23 for this area. In `spotify.rs`, upstream's 7 plus 5 routing tests
+  (gateway GET falls back, 503 on POST/PUT/DELETE doesn't, a 4xx player command doesn't,
+  the fallback's 503 is returned, no fallback client). In `fallback_policy.rs`, 8 `decide`
+  tests covering every former wiremock policy case and all 19 rows of the old
+  classification table, plus 3 `evaluate` tests (non-HTTP error returned, 4xx body parsed,
+  returned response body still readable) that need no mock server.
 
 ---
 

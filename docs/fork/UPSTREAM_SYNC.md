@@ -54,9 +54,14 @@ entry in `Cargo.toml` together with every `FORK:` edit that names it.
 Fork deltas without markers (Markdown, so marked here instead):
 
 - `README.md` and `docs/config.md`: the ncspot fallback description reflects the fork's
-  fallback policy in `spotify_player/src/client/spotify.rs`.
-- `spotify_player/src/client/spotify.rs`: the fallback block is not marked yet; Phase 4
-  moves it into its own module and marks the remaining hook.
+  fallback policy in `spotify_player/src/client/fallback_policy.rs`.
+
+`spotify_player/src/client/spotify.rs` keeps only marked hooks into that fork-owned
+module: the rspotify import (upstream's `fallback_status` dropped), the
+`fallback_policy` import, one `fallback_policy::route` call in each of
+`api_get/post/put/delete`, and the nested `fallback_routing` test module. If upstream
+changes those `api_*` arms, keep the `route` calls; if upstream changes its own
+fallback rule, port the change into `fallback_policy::decide`, not `spotify.rs`.
 
 To list every fork delta, marked or not:
 
