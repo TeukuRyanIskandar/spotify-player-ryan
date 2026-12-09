@@ -87,14 +87,19 @@ Branch: `refactor/key-resolution`
 - New `src/event/key_resolver.rs`, FORK-owned:
   ```rust
   pub struct KeyInput { pub sequence: KeySequence, pub count: Option<usize> }
+  pub struct Pending { pub attempted: KeySequence, pub count: Option<usize>, /* key */ }
   /// Extend the pending input with `key`: reset the sequence if no keymap prefix matches.
-  pub fn push_key(prev: &KeyInput, key: Key, keymap: &KeymapConfig) -> KeySequence;
-  /// Next pending input after a key was (or wasn't) handled.
-  pub fn after_dispatch(prev: &KeyInput, key: Key, attempted: KeySequence, handled: bool) -> KeyInput;
+  pub fn push_key(prev: &KeyInput, key: Key, keymap: &KeymapConfig) -> Pending;
+  impl Pending {
+      /// Next pending input after `attempted` was (or wasn't) handled; `count` is the
+      /// pre-dispatch count prefix.
+      pub fn resolve(self, handled: bool) -> KeyInput;
+  }
   ```
-  `after_dispatch` holds the count-prefix arithmetic currently at `event/mod.rs:169–194`.
-- `src/event/mod.rs:121–196` becomes: lock ui → `push_key` → dispatch (unchanged) →
-  `after_dispatch` → write back. Mark with `// FORK:`.
+  `Pending::resolve` holds the count-prefix arithmetic currently at `event/mod.rs:169–194`.
+- `src/event/mod.rs:121–196` becomes: lock ui → `push_key` → dispatch `pending.attempted`
+  with `pending.count` (unchanged otherwise) → `pending.resolve(handled)` → write back.
+  Mark with `// FORK:`.
 - Tests: prefix reset, multi-key sequences (`g g`), count prefix `1 2 j` = 12, leading
   `0` ignored, count cleared after a handled command, digit inside a pending sequence.
 
