@@ -395,16 +395,9 @@ Review fixes (same branch, after the landed shape above):
    `refresh_remote_playback` / `resync_remote_playback`, both returning
    `RemoteUpdate::{NewItem, SameItem}` (`SameItem` later renamed `NotNewItem`, fix 5);
    callers no longer need `let _ =`. Behaviour unchanged.
-3. Progress drift fix: `playback_progress()` (and so `current_playback()`) advances only
-   for the time the effective `is_playing` (optimistic snapshot if any, else remote) was
-   true. Progress is a `ProgressAnchor` (position, instant, playing) that each remote
-   fetch resets; when `set_playing`, `apply_buffer_update` (patch or `Clear`),
-   `reset_optimistic` or a fetch flips the effective `is_playing`, the elapsed time is
-   folded into the position under the previous state and the instant is reset.
-   Progress = position + (playing ? elapsed since the instant : 0). A first attempt
-   (3e7ff89) applied the current state to the whole interval since the fetch, which,
-   with `playback_refresh_duration_in_ms = 0`, jumped progress forward by a long pause
-   on resume and snapped it back on a late pause.
+3. Progress drift fix: progress is a `ProgressAnchor` (position, instant, playing) reset
+   by each fetch and re-based whenever the effective `is_playing` (optimistic if any,
+   else remote) flips, so only time spent playing counts.
 4. `ui/playback.rs` no longer panics when Spotify reports a playing item without a
    progress; the bar renders at 0. Its render test uses a test-only
    `config::init_default_config_for_test()`.
@@ -416,6 +409,15 @@ Review fixes (same branch, after the landed shape above):
    "no genre" for an artist-less track; upstream indexed `artists[0]` and panicked.
 7. `media_control.rs` takes Playing/Paused from `current_playback()`, the same
    effective `is_playing` the progress uses (it read the remote `is_playing`).
+8. Grace-window reconciliation: a refresh of the same item and device kept the optimistic
+   `is_playing`, so a pause or resume from another device never landed (progress crept
+   then snapped back on every fetch; media control reported the stale state). The
+   snapshot now records when its `is_playing` was last set locally (a patch setting it,
+   or `set_playing`); a refresh adopts the remote `is_playing` unless that change is
+   younger than `LOCAL_PLAY_STATE_GRACE` (2s). The +3s refetch of
+   `update_playback_non_blocking` reconciles a command Spotify hadn't applied yet.
+9. Every change to `remote`/`optimistic` goes through a private `update(now, f)` that
+   runs `f` and then re-bases the anchor, so no writer can skip the re-base.
 
 ### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
 
