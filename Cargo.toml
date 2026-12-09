@@ -20,7 +20,9 @@ librespot-protocol = { git = "https://github.com/stefanbd/librespot", rev = "afb
 # (FullAlbum.genres/external_ids, FullTrack.external_ids, episode `language`), so whole
 # pages fail with `missing field`. Upstream: ramsayleung/rspotify#550.
 # Revert to crates.io once a release containing the fix is published.
-rspotify-model = { git = "https://github.com/TeukuRyanIskandar/rspotify", rev = "0ba5d1dae239e31997098e6db7cb4f1aead8ce28" }
+# Based on unreleased rspotify master (2c86fc6), so it also brings in enum_dispatch -> whichever,
+# the null `is_externally_hosted` fix (#579), and `rust-version = "1.88"` for rspotify-model.
+rspotify-model = { git = "https://github.com/TeukuRyanIskandar/rspotify", rev = "5d60580481bcc61584bc0d36f9068250558ce7d5" }
 
 [profile.release]
 debug = 1

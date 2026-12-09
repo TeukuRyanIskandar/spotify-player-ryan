@@ -5153,7 +5153,7 @@ checksum = "45373be0355f53d1ca1065b9585be9924c7090c4bdc327ebf5a7924feeea6325"
 [[package]]
 name = "rspotify-model"
 version = "0.16.1"
-source = "git+https://github.com/TeukuRyanIskandar/rspotify?rev=0ba5d1dae239e31997098e6db7cb4f1aead8ce28#0ba5d1dae239e31997098e6db7cb4f1aead8ce28"
+source = "git+https://github.com/TeukuRyanIskandar/rspotify?rev=5d60580481bcc61584bc0d36f9068250558ce7d5#5d60580481bcc61584bc0d36f9068250558ce7d5"
 dependencies = [
  "chrono",
  "serde",

@@ -4,9 +4,9 @@
 //! See ramsayleung/rspotify#550.
 
 use rspotify::model::{
-    CurrentUserQueue, CursorPageFullArtists, FullAlbum, FullArtist, FullEpisode, FullShow,
-    FullTrack, Page, PlayableItem, PrivateUser, SavedAlbum, SavedTrack, SearchMultipleResult, Show,
-    SimplifiedAlbum, SimplifiedEpisode, SimplifiedShow,
+    CurrentPlaybackContext, CurrentUserQueue, CursorPageFullArtists, FullAlbum, FullArtist,
+    FullEpisode, FullShow, FullTrack, Page, PlayableItem, PrivateUser, SavedAlbum, SavedTrack,
+    SearchMultipleResult, Show, SimplifiedAlbum, SimplifiedEpisode, SimplifiedShow,
 };
 use serde_json::{json, Value};
 
@@ -252,5 +252,29 @@ fn followed_artists() {
     check::<CursorPageFullArtists>(
         "CursorPageFullArtists (GET me/following)",
         json!({"artists":{"href":"h","items":[full_artist()],"limit":20,"next":null,"cursors":{"after":null},"total":1}}),
+    );
+}
+
+#[test]
+fn current_playback_with_episode_without_language() {
+    let p = check::<CurrentPlaybackContext>(
+        "CurrentPlaybackContext with episode w/o language (GET me/player)",
+        json!({
+            "device": {"id":"d","is_active":true,"is_private_session":false,"is_restricted":false,"name":"D","type":"Computer","volume_percent":50},
+            "repeat_state": "off",
+            "shuffle_state": false,
+            "context": null,
+            "timestamp": 1_700_000_000_000_i64,
+            "progress_ms": 1000,
+            "is_playing": true,
+            "item": full_episode(),
+            "currently_playing_type": "episode",
+            "actions": {"disallows": {"resuming": true}},
+        }),
+    );
+    assert!(
+        matches!(p.item, Some(PlayableItem::Episode(_))),
+        "expected Episode, got {:?}",
+        p.item
     );
 }
