@@ -509,11 +509,70 @@ Then update `AGENTS.md` (fork section): "state is written by client, event, cli
 and streaming", link the glossary/ADR, and the `// FORK:` convention.
 
 Checklist:
-- [ ] `AGENTS.md` module table: add `client/player_plan.rs`, `client/player_queue.rs`,
+- [x] `AGENTS.md` module table: add `client/player_plan.rs`, `client/player_queue.rs`,
       `event/key_resolver.rs`, `state/test_support.rs`.
-- [ ] `AGENTS.md` concurrency-model section: player requests (TUI, media control, CLI
+- [x] `AGENTS.md` concurrency-model section: player requests (TUI, media control, CLI
       with a running app) run one at a time in `player_queue`. Every other
       `ClientRequest` still gets its own task.
+
+Landed shape (branch `docs/domain-model`). The renames went through the same sync-cost
+lens that deferred 5b: rename where the lines are fork-owned (`//! FORK-owned:` files,
+fork-added items, hunks the fork already diverges on); elsewhere keep the upstream name
+and record the domain term in the glossary as "upstream name, kept for sync". Measured
+with `git diff upstream-reviewed -- <file>` (fork divergence) and
+`git log upstream/master --since=2025-12 -- <file>` (upstream churn).
+
+Done (one commit each, compiler-driven):
+- `BufferUpdate` → `OptimisticUpdate` (`state/optimistic.rs`, `player_plan`,
+  `player_queue`, fork-added lines of `state/player.rs`).
+- `PlayerState::apply_buffer_update(_at)` → `apply_optimistic_update(_at)` (fork-added).
+- `Plan.buffer` → `Plan.optimistic` (`player_plan`, `player_queue`).
+- "buffer"/"buffered" wording → "optimistic" in comments, doc comments and test names in
+  `player_queue` (incl. the `buffered` test helper, now `optimistic`), `player_plan`,
+  `client/request.rs` (FORK comment) and `cli/client.rs` (fork-diverged line). The two
+  FORK comments that name upstream's own `buffered_playback` field keep that name.
+
+Reverted after review: `retrieve_current_playback`'s `reset_buffered_playback` →
+`resync_optimistic`, the "reset the buffered playback" comment above `reset_optimistic()`
+in `client/mod.rs`, and `PlayerState::current_playback`'s `# Note` doc in
+`state/player.rs`. These lines were identical to upstream before this branch, so they
+are back to upstream's text (and `client/mod.rs`'s diff vs upstream matches `master`'s)
+to keep AGENTS.md's "leave upstream names alone" rule exception-free. The glossary
+records `reset_buffered_playback` as an upstream name kept for sync. For scale,
+`state/player.rs` is +919/−34 vs `upstream-reviewed`, with 2 upstream commits since
+2025-12.
+- Extra, not in the list above: `fallback_policy::route`'s `primary`/`fallback` params →
+  `app_client`/`ncspot` (fork-owned), so the fork module uses the glossary's
+  App Client ID / ncspot Client ID terms while `WebApiClient` keeps upstream's.
+
+Deferred (glossary records each as "upstream name, kept for sync"):
+- `TracksId.kind` → `title`: every site is upstream-owned with no fork divergence
+  (`state/model.rs` 7 upstream commits since 2025-12, `state/ui/page.rs` 5,
+  `event/mod.rs` 9, `client/mod.rs` 24, `state/constant.rs`).
+- `state::Playback` → `PlaybackRequest`: used in about 10 files, mostly upstream-owned
+  (`cli/client.rs`, `cli/mod.rs`, `event/window.rs`, `media_control.rs`, `state/model.rs`,
+  `client/mod.rs`, `client/request.rs`).
+- `PlaybackMetadata` → `OptimisticPlayback`: most uses are fork-owned, but the type is
+  defined and implemented in upstream-owned `state/model.rs` and used in `ui/playback.rs`
+  (14 upstream commits since 2025-12), `ui/mod.rs` and `cli/client.rs`. The fork's
+  `PlayerState` field is already named `optimistic`.
+- `WebApiClient` `primary`/`fallback`/`ncspot()` → `app_client`/`ncspot`: about 50
+  upstream-owned lines in `client/spotify.rs` (fields, the `BaseClient` forwarding,
+  upstream's tests), and the file is upstream's active ncspot-fallback area (#1077,
+  #1079 since 2025-12). Only the fork's `route` call sites there are FORK-marked.
+- Optional `TracksCollection` enum: same reason as `TracksId.kind`, and more invasive.
+
+Revisit all of these under 5b's triggers (the fork stops cherry-picking, or upstream
+renames them itself).
+
+Docs: `docs/fork/GLOSSARY.md`, `docs/fork/adr/0001-ncspot-fallback-policy.md` (checked
+against `fallback_policy::decide`). `AGENTS.md` is upstream-owned (upstream renamed it
+from CLAUDE.md), so the fork section is one appended block delimited by
+`<!-- FORK: ... -->` / `<!-- /FORK -->`: glossary/ADR/sync links, the `FORK:` marker
+convention, the fork-owned module table (also `fallback_policy`, `optimistic`), the
+player-queue concurrency note and the full check list (adds `clippy --all-targets`, the
+`daemon` clippy run and the release build). The upstream sections are untouched, so
+their module table and check list stay upstream's; the fork section says it wins.
 
 ---
 
@@ -532,7 +591,7 @@ Phase 5 switch, delete module + config option in one commit.
 0 hygiene ─► 1 panics ─► 2a ─┬─► 2b
                              └─► 2c ─► 3 race
                    4 fallback module (independent, any time after 0)
-3 + 4 ─► [switch to cherry-pick] ─► 5a (done) ─► 6 renames/glossary/ADR
+3 + 4 ─► [switch to cherry-pick] ─► 5a (done) ─► 6 (done; some renames deferred)
                                       5b (deferred, see 5b for revisit triggers)
 ```
 
@@ -545,7 +604,7 @@ Phase 5 switch, delete module + config option in one commit.
 | 4 | R1, R2 | S–M | lowers it |
 | 5a | R4 | M | high: done after switching to cherry-pick (**done**) |
 | 5b | R7 | M–L | high: **deferred** (sync cost, see 5b) |
-| 6 | R10, glossary, ADR | S | low (docs), medium (renames) |
+| 6 | R10, glossary, ADR | S | low: **done**; renames in upstream-owned code **deferred** (sync cost, see 6) |
 
 ---
 

@@ -134,3 +134,65 @@ Base the description on the actual branch diff (`git diff master...<branch>`), n
 - Prefer plain prose over filler; omit empty sections. Add a short **Notes** section only for non-obvious trade-offs or follow-ups.
 
 Output the description as raw markdown in a fenced code block so it can be copied and pasted directly into the PR.
+
+<!-- FORK: fork-only section. Upstream owns everything above this line; keep fork edits
+inside this block so upstream changes to AGENTS.md cherry-pick cleanly. -->
+
+## Fork
+
+This checkout is a fork of `aome510/spotify-player`, synced by cherry-picking upstream
+fixes. Where this section disagrees with the upstream sections above, this section wins.
+
+- Domain terms: `docs/fork/GLOSSARY.md`. Use its terms in new code, comments and docs.
+- Retry rule for the ncspot client ID: `docs/fork/adr/0001-ncspot-fallback-policy.md`.
+- Upstream sync procedure and the list of fork touch points: `docs/fork/UPSTREAM_SYNC.md`.
+- Open and deferred refactors, with reasons: `docs/fork/architecture-plan.md`.
+
+### Fork-owned and upstream-owned code
+
+A file starting with `//! FORK-owned:` belongs to the fork; edit it freely. Every other
+file is upstream-owned. In an upstream-owned file, keep fork edits small and mark each
+with a `// FORK:` comment saying what upstream does instead and when to revert, e.g.
+`// FORK: upstream spawns ... Keep while player_queue exists.` (`git grep -n "FORK:"`
+lists them). Leave upstream names alone, even when the glossary prefers another term:
+a rename across upstream-owned lines conflicts with every later cherry-pick. The
+glossary records those as "upstream name, kept for sync".
+
+| Fork-owned module                  | Responsibility                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------- |
+| `client/player_plan.rs`            | Pure planning of a `PlayerRequest` into API calls plus an `OptimisticUpdate`  |
+| `client/player_queue.rs`           | Runs player requests one at a time against the optimistic playback            |
+| `client/fallback_policy.rs`        | Whether a failed request is retried with the ncspot client ID (ADR 0001)      |
+| `client/fallback_routing_tests.rs` | End-to-end tests of `WebApiClient` routing failures through `fallback_policy` |
+| `event/key_resolver.rs`            | Pure key-sequence and count-prefix resolution                                 |
+| `state/optimistic.rs`              | `OptimisticUpdate`, `PlaybackMetadataPatch`, `MuteChange`                     |
+| `state/test_support.rs`            | Test helpers for building `State` without config or the filesystem            |
+
+`state/player.rs` is upstream-owned but heavily fork-modified: `PlayerState` keeps remote
+and optimistic playback private, and writers go through its methods
+(`refresh_/resync_remote_playback`, `apply_optimistic_update`, `set_playing`,
+`reset_optimistic`). Outside tests, `PlayerState` is written by `client` (fetches and
+player requests), `event` (only `currently_playing_tracks_id`) and `streaming`
+(`set_playing`); `cli` only reads it and sends changes as `ClientRequest`s.
+
+### Concurrency: player requests
+
+`ClientRequest::Player` requests (from the TUI, media control, and the CLI when an app
+instance is running) run one at a time in `player_queue`, in arrival order, so each one
+plans against the optimistic playback the previous one left. Every other
+`ClientRequest` still gets its own task.
+
+### Checks
+
+Run all of these before committing (they replace the list under "Verifying changes"):
+
+```sh
+cargo fmt --all -- --check
+cargo test --no-default-features --features rodio-backend,media-control,image,notify,fzf
+cargo clippy --all-targets --no-default-features --features rodio-backend,media-control,image,notify,fzf -- -D warnings
+cargo clippy --no-default-features -- -D warnings
+cargo clippy --no-default-features --features rodio-backend,media-control,image,notify,fzf,daemon -- -D warnings
+cargo build --release --locked --features image,notify
+```
+
+<!-- /FORK -->

@@ -1,5 +1,5 @@
 //! FORK-owned: handles `PlayerRequest`s one at a time so each request plans against the
-//! buffered playback left by the previous one instead of racing it.
+//! optimistic playback left by the previous one instead of racing it.
 
 use std::{any::Any, future::Future, panic::AssertUnwindSafe};
 
@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::player_plan::{self, PlayerApiCall};
 use super::PlayerRequest;
-use crate::state::{BufferUpdate, PlaybackMetadata, SharedState};
+use crate::state::{OptimisticUpdate, PlaybackMetadata, SharedState};
 
 /// Issues the Spotify player API calls a `player_plan::Plan` asks for.
 pub trait PlayerApi: Sync {
@@ -46,17 +46,17 @@ impl PlayerApi for super::AppClient {
 }
 
 /// Plans `request` against `playback`, issues its calls in order, and returns how the
-/// buffered playback should change. Stops at the first failed call.
+/// optimistic playback should change. Stops at the first failed call.
 pub async fn execute_player_request<A: PlayerApi>(
     api: &A,
     request: PlayerRequest,
     playback: Option<&PlaybackMetadata>,
-) -> Result<BufferUpdate> {
+) -> Result<OptimisticUpdate> {
     let plan = player_plan::plan(request, playback)?;
     for call in plan.calls {
         api.execute(call, plan.device_id.as_deref()).await?;
     }
-    Ok(plan.buffer)
+    Ok(plan.optimistic)
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after
@@ -71,8 +71,9 @@ pub async fn run_player_queue<A: PlayerApi>(
     while let Ok(request) = requests.recv_async().await {
         let span = tracing::info_span!("player_request", request = ?request);
         // A panic is caught here rather than by spawning a task per request, because each
-        // request must finish before the next one plans against the buffer. No lock is held
-        // across an API call, so a panic cannot leave the optimistic snapshot half-written.
+        // request must finish before the next one plans against the optimistic playback. No
+        // lock is held across an API call, so a panic cannot leave the optimistic playback
+        // half-written.
         let handled = AssertUnwindSafe(handle_player_request(api, state, request))
             .catch_unwind()
             .instrument(span)
@@ -110,7 +111,7 @@ async fn handle_player_request<A: PlayerApi>(
     let update = execute_player_request(api, request, playback.as_ref()).await?;
     // Applied to the snapshot as it is *now*, so fields written concurrently (e.g.
     // `is_playing` from the integrated player) survive.
-    state.player.write().apply_buffer_update(update);
+    state.player.write().apply_optimistic_update(update);
     Ok(())
 }
 
@@ -184,7 +185,7 @@ mod tests {
         remote
     }
 
-    /// The optimistic snapshot a state built from `playing_remote()` starts with.
+    /// The optimistic playback a state built from `playing_remote()` starts with.
     fn playing() -> PlaybackMetadata {
         PlaybackMetadata::from_playback(&playing_remote())
     }
@@ -199,7 +200,7 @@ mod tests {
         ))
     }
 
-    fn buffered(state: &SharedState) -> Option<PlaybackMetadata> {
+    fn optimistic(state: &SharedState) -> Option<PlaybackMetadata> {
         state.player.read().optimistic().cloned()
     }
 
@@ -238,7 +239,7 @@ mod tests {
             ),
             "{calls:?}"
         );
-        assert_eq!(buffered(&state), Some(playing()));
+        assert_eq!(optimistic(&state), Some(playing()));
     }
 
     #[tokio::test]
@@ -264,7 +265,7 @@ mod tests {
             ),
             "{calls:?}"
         );
-        let playback = buffered(&state).unwrap();
+        let playback = optimistic(&state).unwrap();
         assert_eq!(playback.volume, Some(70));
         assert_eq!(playback.mute_state, Some(70));
     }
@@ -289,7 +290,7 @@ mod tests {
             ),
             "{calls:?}"
         );
-        assert_eq!(buffered(&state).unwrap().volume, Some(55));
+        assert_eq!(optimistic(&state).unwrap().volume, Some(55));
     }
 
     #[tokio::test]
@@ -305,13 +306,13 @@ mod tests {
 
         run(&api, &state, vec![PlayerRequest::Volume(70)]).await;
 
-        let playback = buffered(&state).unwrap();
+        let playback = optimistic(&state).unwrap();
         assert!(!playback.is_playing);
         assert_eq!(playback.volume, Some(70));
     }
 
     #[tokio::test]
-    async fn transfer_clears_the_buffer() {
+    async fn transfer_clears_the_optimistic_playback() {
         let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
@@ -331,22 +332,22 @@ mod tests {
             ),
             "{calls:?}"
         );
-        assert_eq!(buffered(&state), None);
+        assert_eq!(optimistic(&state), None);
     }
 
     #[tokio::test]
-    async fn patch_is_dropped_when_the_buffer_is_cleared_mid_request() {
+    async fn patch_is_dropped_when_the_optimistic_playback_is_cleared_mid_request() {
         let state = state_with(Some(playing_remote()));
         let api = RecordingApi::with_hook({
             let state = state.clone();
-            // e.g. a reconnect resetting the buffer while the request is in flight.
+            // e.g. a reconnect resetting the optimistic playback while the request is in flight.
             move |_| state.player.write().reset_optimistic()
         });
 
         let handled = run(&api, &state, vec![PlayerRequest::Shuffle]).await;
 
         assert_eq!(handled, 1);
-        assert_eq!(buffered(&state), None);
+        assert_eq!(optimistic(&state), None);
     }
 
     #[tokio::test]
@@ -371,7 +372,7 @@ mod tests {
             &api.calls()[..],
             [(PlayerApiCall::Shuffle(true), _)]
         ));
-        assert!(buffered(&state).unwrap().shuffle_state);
+        assert!(optimistic(&state).unwrap().shuffle_state);
     }
 
     #[tokio::test]
