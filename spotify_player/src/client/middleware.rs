@@ -51,7 +51,7 @@ impl CachedResponse {
 }
 
 // FORK: extracted from `CachedResponse::to_response` so the ncspot fallback in
-// `client/spotify.rs` can rebuild a response after reading its body.
+// `client/fallback_policy.rs` can rebuild a response after reading its body.
 /// Builds a `reqwest::Response` from parts of a response whose body was already read.
 pub(crate) fn rebuild_response(
     status: StatusCode,

@@ -27,6 +27,8 @@ use parking_lot::Mutex;
 use rspotify::model::LibraryId;
 use rspotify::{http::Query, prelude::*};
 
+// FORK: when to retry a failed request with the ncspot client ID; fork-only seam, keep.
+mod fallback_policy;
 mod handlers;
 mod middleware;
 // FORK: pure player-request planning used by `player_queue`; fork-only seam, keep.
