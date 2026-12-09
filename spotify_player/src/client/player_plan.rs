@@ -5,7 +5,9 @@ use anyhow::{Context as _, Result};
 use rspotify::model::RepeatState;
 
 use super::PlayerRequest;
-use crate::state::{BufferUpdate, MuteChange, Playback, PlaybackMetadata, PlaybackMetadataPatch};
+use crate::state::{
+    MuteChange, OptimisticUpdate, Playback, PlaybackMetadata, PlaybackMetadataPatch,
+};
 
 /// One Spotify player API call.
 #[derive(Clone, Debug)]
@@ -27,7 +29,7 @@ pub enum PlayerApiCall {
 pub struct Plan {
     pub device_id: Option<String>,
     pub calls: Vec<PlayerApiCall>,
-    pub buffer: BufferUpdate,
+    pub buffer: OptimisticUpdate,
 }
 
 /// Plans `request` against the current playback.
@@ -44,7 +46,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
                     device_id,
                     force_play,
                 }],
-                buffer: BufferUpdate::Clear,
+                buffer: OptimisticUpdate::Clear,
             });
         }
         PlayerRequest::StartPlayback(playback, shuffle) => {
@@ -59,7 +61,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
             return Ok(Plan {
                 device_id,
                 calls,
-                buffer: BufferUpdate::Clear,
+                buffer: OptimisticUpdate::Clear,
             });
         }
         _ => {}
@@ -117,7 +119,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
     Ok(Plan {
         device_id,
         calls,
-        buffer: BufferUpdate::Patch(patch),
+        buffer: OptimisticUpdate::Patch(patch),
     })
 }
 
@@ -167,8 +169,8 @@ mod tests {
 
     fn patch(plan: &Plan) -> &PlaybackMetadataPatch {
         match &plan.buffer {
-            BufferUpdate::Patch(p) => p,
-            BufferUpdate::Clear => panic!("expected a patch, got Clear"),
+            OptimisticUpdate::Patch(p) => p,
+            OptimisticUpdate::Clear => panic!("expected a patch, got Clear"),
         }
     }
 
@@ -379,7 +381,7 @@ mod tests {
             &plan.calls[..],
             [PlayerApiCall::Transfer { device_id, force_play: true }] if device_id == "dev-2"
         ));
-        assert_eq!(plan.buffer, BufferUpdate::Clear);
+        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -391,7 +393,7 @@ mod tests {
         .unwrap();
         assert_eq!(plan.device_id, None);
         assert!(matches!(plan.calls[..], [PlayerApiCall::Start(_)]));
-        assert_eq!(plan.buffer, BufferUpdate::Clear);
+        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -410,7 +412,7 @@ mod tests {
             plan.calls[..],
             [PlayerApiCall::Start(_), PlayerApiCall::Shuffle(true)]
         ));
-        assert_eq!(plan.buffer, BufferUpdate::Clear);
+        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -421,6 +423,6 @@ mod tests {
             plan.calls[..],
             [PlayerApiCall::Start(_), PlayerApiCall::Shuffle(true)]
         ));
-        assert_eq!(plan.buffer, BufferUpdate::Clear);
+        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
     }
 }

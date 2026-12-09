@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::player_plan::{self, PlayerApiCall};
 use super::PlayerRequest;
-use crate::state::{BufferUpdate, PlaybackMetadata, SharedState};
+use crate::state::{OptimisticUpdate, PlaybackMetadata, SharedState};
 
 /// Issues the Spotify player API calls a `player_plan::Plan` asks for.
 pub trait PlayerApi: Sync {
@@ -51,7 +51,7 @@ pub async fn execute_player_request<A: PlayerApi>(
     api: &A,
     request: PlayerRequest,
     playback: Option<&PlaybackMetadata>,
-) -> Result<BufferUpdate> {
+) -> Result<OptimisticUpdate> {
     let plan = player_plan::plan(request, playback)?;
     for call in plan.calls {
         api.execute(call, plan.device_id.as_deref()).await?;

@@ -2,7 +2,7 @@ use super::model::{
     AlbumId, ArtistId, ContextId, Device, PlaybackMetadata, PlaylistId, ShowId, TracksId,
 };
 // FORK: optimistic-snapshot updates (fork-owned `state::optimistic`); keep while it exists.
-use super::optimistic::BufferUpdate;
+use super::optimistic::OptimisticUpdate;
 use super::queue::CustomQueue;
 
 /// Player state
@@ -157,14 +157,14 @@ impl PlayerState {
 
     /// Applies a player request's outcome to the optimistic snapshot. A patch is dropped
     /// when there is no snapshot (e.g. it was cleared while the request was in flight).
-    pub fn apply_buffer_update(&mut self, update: BufferUpdate) {
+    pub fn apply_buffer_update(&mut self, update: OptimisticUpdate) {
         self.apply_buffer_update_at(update, std::time::Instant::now());
     }
 
-    fn apply_buffer_update_at(&mut self, update: BufferUpdate, now: std::time::Instant) {
+    fn apply_buffer_update_at(&mut self, update: OptimisticUpdate, now: std::time::Instant) {
         self.update(now, |state| match update {
-            BufferUpdate::Clear => state.clear_optimistic(),
-            BufferUpdate::Patch(patch) => {
+            OptimisticUpdate::Clear => state.clear_optimistic(),
+            OptimisticUpdate::Patch(patch) => {
                 if let Some(playback) = state.optimistic.as_mut() {
                     patch.apply(playback);
                     if patch.is_playing.is_some() {
@@ -385,7 +385,7 @@ mod tests {
     use super::{PlayerState, RemoteUpdate};
     use crate::state::test_support::{playback_context, track};
     use crate::state::PlaybackMetadata;
-    use crate::state::{BufferUpdate, MuteChange, PlaybackMetadataPatch};
+    use crate::state::{MuteChange, OptimisticUpdate, PlaybackMetadataPatch};
 
     const STORED_PROGRESS_SECS: i64 = 10;
 
@@ -549,7 +549,7 @@ mod tests {
         let mut player = player(true, Some(stored_progress()), fetched_at);
         player.set_playing_at(false, fetched_at + secs(5));
 
-        player.apply_buffer_update_at(BufferUpdate::Clear, fetched_at + secs(600));
+        player.apply_buffer_update_at(OptimisticUpdate::Clear, fetched_at + secs(600));
 
         assert_eq!(
             progress_at(&player, fetched_at + secs(601)),
@@ -711,8 +711,8 @@ mod tests {
         player
     }
 
-    fn patch(patch: PlaybackMetadataPatch) -> BufferUpdate {
-        BufferUpdate::Patch(patch)
+    fn patch(patch: PlaybackMetadataPatch) -> OptimisticUpdate {
+        OptimisticUpdate::Patch(patch)
     }
 
     #[test]
@@ -783,7 +783,7 @@ mod tests {
     fn clear_drops_the_optimistic_snapshot() {
         let mut player = synced_player();
 
-        player.apply_buffer_update(BufferUpdate::Clear);
+        player.apply_buffer_update(OptimisticUpdate::Clear);
 
         assert_eq!(player.optimistic(), None);
         assert!(player.remote_playback().is_some());
