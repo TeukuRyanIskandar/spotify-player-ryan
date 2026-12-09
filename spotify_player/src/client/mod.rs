@@ -38,23 +38,6 @@ pub use request::*;
 use serde::Deserialize;
 pub(crate) use spotify::{PkceWebApiClient, WebApiClient};
 
-fn patch_missing_track_external_ids(response: &mut serde_json::Value) {
-    let Some(item) = response.get_mut("item") else {
-        return;
-    };
-    if item.get("type").and_then(serde_json::Value::as_str) != Some("track")
-        || item.get("external_ids").is_some()
-    {
-        return;
-    }
-    if let Some(item) = item.as_object_mut() {
-        item.insert(
-            "external_ids".to_string(),
-            serde_json::Value::Object(serde_json::Map::new()),
-        );
-    }
-}
-
 fn parse_current_playback_response(
     text: &str,
 ) -> Result<Option<rspotify::model::CurrentPlaybackContext>> {
@@ -62,9 +45,7 @@ fn parse_current_playback_response(
         return Ok(None);
     }
 
-    let mut response = serde_json::from_str(text)?;
-    patch_missing_track_external_ids(&mut response);
-    Ok(Some(serde_json::from_value(response)?))
+    Ok(Some(serde_json::from_str(text)?))
 }
 
 /// The application's Spotify client
@@ -2090,7 +2071,7 @@ mod tests {
     }
 
     #[test]
-    fn patches_missing_external_ids_in_playback_track() {
+    fn parses_playback_track_without_external_ids() {
         let response = serde_json::json!({
             "device": {
                 "id": null,
