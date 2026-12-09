@@ -60,8 +60,8 @@ pub async fn execute_player_request<A: PlayerApi>(
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after
-/// every request, whether it succeeds, fails or panics (a failure or panic may come after
-/// an API call took effect). Failures and panics are logged and the queue moves on.
+/// every request, whether it succeeds, fails or panics. Failures and panics are logged and
+/// the queue moves on.
 pub async fn run_player_queue<A: PlayerApi>(
     api: &A,
     state: &SharedState,
@@ -78,18 +78,16 @@ pub async fn run_player_queue<A: PlayerApi>(
             .instrument(span)
             .await;
         match handled {
-            Ok(Ok(())) => on_handled(),
-            Ok(Err(err)) => {
-                tracing::error!("Failed to handle player request: {err:#}");
-                // A multi-call plan may fail after an earlier call took effect, so resync.
-                on_handled();
-            }
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!("Failed to handle player request: {err:#}"),
             Err(panic) => {
                 tracing::error!("Player request panicked: {}", panic_message(panic.as_ref()));
-                // The panic may have come after an API call took effect, so resync the buffer.
-                on_handled();
             }
         }
+        // Refresh after success, failure and panic alike: a failure or panic may come after
+        // an earlier API call took effect, and refreshing after a planning failure (e.g. no
+        // device) also lets a device be rediscovered after a transfer.
+        on_handled();
     }
 }
 
@@ -216,7 +214,7 @@ mod tests {
     }
 
     /// Queues `requests` back-to-back and runs the queue until it drains; returns how many
-    /// requests succeeded.
+    /// times `on_handled` was called.
     async fn run(api: &impl PlayerApi, state: &SharedState, requests: Vec<PlayerRequest>) -> usize {
         let (tx, rx) = flume::unbounded();
         for request in requests {

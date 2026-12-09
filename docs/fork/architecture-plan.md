@@ -269,8 +269,8 @@ Differences from the plan:
   `#[cfg(test)] #[path = "fallback_routing_tests.rs"] mod fallback_routing;` plus a
   `pub(super)` on the tests' `client` helper. The routing tests first landed nested in
   `spotify.rs`; moving them to the fork-owned `client/fallback_routing_tests.rs` cut
-  `git diff upstream/master --stat -- spotify_player/src/client/spotify.rs` from
-  259 lines (196+, 63-) to 119 (55+, 64-). A `#[path]` inside the inline `tests` module
+  `git diff upstream/master --stat -- spotify_player/src/client/spotify.rs` (at time of
+  landing) from 259 lines (196+, 63-) to 119 (55+, 64-). A `#[path]` inside the inline `tests` module
   would resolve under a nonexistent `client/spotify/tests/` directory, hence the top-level
   mod and the `pub(super)`. The ncspot-only GET shortcut is upstream's and stays
   in `api_get`. Upstream's 7 tests are back to upstream's text (`server_error_does_not_use_fallback`
@@ -296,9 +296,11 @@ Differences from the plan:
 ## Phase 5: Deeper refactors (R4, R7). Switch sync mode first.
 
 Switch done: `docs/fork/UPSTREAM_SYNC.md` now makes reviewing upstream commits and
-`git cherry-pick -x` of wanted fixes the current policy, starting from tag
-`fork-diverge-1` on `master` (created after the Phase 4 branch merges). The old merge
-procedure stays there as a historical fallback.
+`git cherry-pick -x` of wanted fixes the current policy. The old merge procedure stays
+there as a historical fallback. Two local tags, created after the Phase 4 branch merges:
+`fork-diverge-1` on that merge commit (fixed; the last merged upstream commit is its
+ancestor) and `upstream-reviewed` at the then-current `upstream/master` (moved forward
+after each review; reviews cover `upstream-reviewed..upstream/master`).
 
 ### 5a. `PlayerState` mutation interface (R4) (M)
 

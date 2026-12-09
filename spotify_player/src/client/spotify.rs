@@ -407,7 +407,8 @@ mod tests {
         client
     }
 
-    // FORK: `pub(super)` so the fork's `fallback_routing` tests can build clients.
+    // FORK: `pub(super)` so the fork's `fallback_routing` tests can build clients. Keep while
+    // those tests exist; revert to private if they are removed or moved into this module.
     pub(super) async fn client(server: &MockServer, with_middleware: bool) -> AuthCodePkceSpotify {
         client_with_token(server, with_middleware, "access-token").await
     }

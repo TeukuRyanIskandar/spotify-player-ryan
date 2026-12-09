@@ -16,25 +16,32 @@ conflict appears, so a fork edit only has to be re-resolved once.
 ## Current policy: cherry-pick
 
 Phase 4 of `architecture-plan.md` has landed and Phase 5 diverges the fork structurally,
-so wholesale merges are no longer cheap. From tag `fork-diverge-1` (on `master`, the
-last point where upstream was merged), sync by reviewing upstream commits and
-cherry-picking only wanted fixes:
+so wholesale merges are no longer cheap. Sync by reviewing upstream commits and
+cherry-picking only wanted fixes. Two local tags track this:
+
+- `fork-diverge-1`: the fork `master` commit where syncing switched from merging to
+  cherry-picking. The upstream commit last merged is an ancestor of it. It never moves.
+- `upstream-reviewed`: the last upstream commit already reviewed. It moves forward after
+  every review. Pushing either tag to `origin` is optional.
 
 ```sh
 git switch master
 git pull --ff-only origin master
 git fetch upstream
 git switch -c chore/upstream-sync-$(date +%Y%m%d)
-# Upstream commits since the last reviewed one (first sync: since `fork-diverge-1`):
-git log --oneline --no-merges --reverse fork-diverge-1..upstream/master
+# Upstream commits not yet reviewed:
+git log --no-merges --reverse upstream-reviewed..upstream/master
 git cherry-pick -x <sha>...
+# After the sync branch merges, mark the last upstream commit reviewed (taken or not):
+git tag -f upstream-reviewed <last-reviewed-upstream-sha>
 ```
 
 - `-x` records `(cherry picked from commit <sha>)` in each message, so
   `git log --grep "cherry picked from"` lists what has been taken.
-- Cherry-picked commits get new SHAs, so the range above never shrinks on its own.
-  Record the last reviewed upstream SHA in the sync branch's merge message and start the
-  next review from it (`<last-reviewed-sha>..upstream/master`).
+- Cherry-picked commits get new SHAs, so the range only shrinks when
+  `upstream-reviewed` is moved. If the tag is missing (e.g. a fresh clone and it was
+  never pushed), recreate it from the newest `cherry picked from` SHA or the last
+  review's notes.
 - Skip upstream commits that only touch code the fork has replaced; port the fix by hand
   instead if it still applies (e.g. a fallback rule change goes into
   `fallback_policy::decide`).
@@ -114,4 +121,5 @@ git merge upstream/master
 ```
 
 Resolve conflicts, re-verify touch points and run the checks as above. After such a
-merge, cherry-pick reviews start from the merged upstream commit.
+merge, move `upstream-reviewed` to the merged upstream commit
+(`git tag -f upstream-reviewed upstream/master`).
