@@ -122,6 +122,8 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
         PlayerRequest::NextTrack => vec![PlayerApiCall::Next],
         PlayerRequest::PreviousTrack => vec![PlayerApiCall::Previous],
         PlayerRequest::SeekTrack(position) => vec![PlayerApiCall::Seek(position)],
+        // The guarded no-op arms must precede the combined arm below, which would otherwise
+        // also toggle a `Resume` while playing or a `Pause` while paused.
         PlayerRequest::Resume if current.is_playing => vec![],
         PlayerRequest::Pause if !current.is_playing => vec![],
         PlayerRequest::Resume | PlayerRequest::Pause | PlayerRequest::ResumePause => {
