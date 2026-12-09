@@ -1,4 +1,5 @@
-mod keymap;
+// FORK: `pub` so `event::key_resolver` can take `&KeymapConfig` and build one in tests.
+pub mod keymap;
 mod theme;
 
 const DEFAULT_CONFIG_FOLDER: &str = ".config/spotify-player";

@@ -23,12 +23,13 @@ use crate::{
 
 use crate::utils::map_join;
 use anyhow::{Context as _, Result};
-use crossterm::event::KeyCode;
 
 use clipboard::{execute_copy_command, get_clipboard_content};
 use ratatui::widgets::ListState;
 
 mod clipboard;
+// FORK: pure key-sequence/count-prefix resolution used by `handle_key_event`; fork-owned.
+mod key_resolver;
 mod page;
 mod popup;
 mod window;
@@ -126,15 +127,14 @@ fn handle_key_event(
     let key: Key = event.into();
     let mut ui = state.ui.lock();
 
-    let mut key_sequence = ui.input_key_sequence.clone();
-    key_sequence.keys.push(key);
-
-    // check if the current key sequence matches any keymap's prefix
-    // if not, reset the key sequence
+    // FORK: sequence/count-prefix logic lives in `key_resolver` so it can be unit-tested;
+    // upstream inlines it here. Re-port upstream changes to that logic into `key_resolver`.
     let keymap_config = &config::get_config().keymap_config;
-    if !keymap_config.has_matched_prefix(&key_sequence) {
-        key_sequence = KeySequence { keys: vec![key] };
-    }
+    let prev_input = key_resolver::KeyInput {
+        sequence: ui.input_key_sequence.clone(),
+        count: ui.count_prefix,
+    };
+    let key_sequence = key_resolver::push_key(&prev_input, key, keymap_config);
 
     tracing::debug!(
         "Handling key event: {event:?}, current key sequence: {key_sequence:?}, count prefix: {:?}",
@@ -164,34 +164,9 @@ fn handle_key_event(
         }
     };
 
-    // if handled, clear the key sequence and count prefix
-    // otherwise, the current key sequence can be a prefix of a command's shortcut
-    if handled {
-        ui.input_key_sequence.keys = vec![];
-        ui.count_prefix = None;
-    } else {
-        // update the count prefix if the key is a digit
-        match key {
-            Key::None(KeyCode::Char(c)) if c.is_ascii_digit() => {
-                let digit = c.to_digit(10).unwrap() as usize;
-                ui.input_key_sequence.keys = vec![];
-                ui.count_prefix = match ui.count_prefix {
-                    Some(count) => Some(count * 10 + digit),
-                    None => {
-                        if digit > 0 {
-                            Some(digit)
-                        } else {
-                            None
-                        }
-                    }
-                };
-            }
-            _ => {
-                ui.input_key_sequence = key_sequence;
-                ui.count_prefix = None;
-            }
-        }
-    }
+    let next_input = key_resolver::after_dispatch(&prev_input, key, key_sequence, handled);
+    ui.input_key_sequence = next_input.sequence;
+    ui.count_prefix = next_input.count;
     Ok(())
 }
 
