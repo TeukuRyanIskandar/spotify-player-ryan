@@ -325,7 +325,7 @@ mod tests {
             Some(item),
         );
         let mut player = PlayerState::default();
-        let _ = player.set_remote_playback(Some(playback), true);
+        player.resync_remote_playback(Some(playback));
         player
     }
 

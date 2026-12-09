@@ -1562,12 +1562,16 @@ impl AppClient {
         let playback = self.current_playback2().await?;
         // FORK: `PlayerState` reconciles its optimistic snapshot (upstream did it inline
         // here); keep while `PlayerState` owns that logic.
-        let new_playback = state
-            .player
-            .write()
-            .set_remote_playback(playback, reset_buffered_playback);
+        let update = {
+            let mut player = state.player.write();
+            if reset_buffered_playback {
+                player.resync_remote_playback(playback)
+            } else {
+                player.refresh_remote_playback(playback)
+            }
+        };
 
-        if !new_playback {
+        if update == crate::state::RemoteUpdate::SameItem {
             return Ok(());
         }
         self.handle_new_playback_event(state).await?;

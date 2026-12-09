@@ -29,6 +29,13 @@ pub struct PlayerState {
     pub custom_queue: Option<CustomQueue>,
 }
 
+/// Whether a remote playback refresh started a new item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteUpdate {
+    NewItem,
+    SameItem,
+}
+
 /// A remote playback fetch; the timestamp is the base for progress estimation.
 #[derive(Debug)]
 struct RemoteFetch {
@@ -38,18 +45,23 @@ struct RemoteFetch {
 }
 
 impl PlayerState {
-    /// Stores a freshly fetched remote playback (`None`: nothing is playing).
-    ///
-    /// The optimistic snapshot is rebuilt from it when `resync_optimistic` is set, when the
-    /// device or the playing item changed, or when only one of the two exists; a mute
+    /// Stores a freshly fetched remote playback (`None`: nothing is playing), keeping the
+    /// optimistic snapshot unless it is stale: the device or the playing item changed, or
+    /// only one of the two exists. A stale snapshot is rebuilt from the remote one; a mute
     /// (and the volume it restores) survives the rebuild, since Spotify doesn't report it.
-    /// Returns whether a new item started playing.
-    pub fn set_remote_playback(
+    pub fn refresh_remote_playback(
         &mut self,
         playback: Option<rspotify::model::CurrentPlaybackContext>,
-        resync_optimistic: bool,
-    ) -> bool {
-        self.set_remote_playback_at(playback, resync_optimistic, std::time::Instant::now())
+    ) -> RemoteUpdate {
+        self.set_remote_playback_at(playback, false, std::time::Instant::now())
+    }
+
+    /// Like [`Self::refresh_remote_playback`], but always rebuilds the optimistic snapshot.
+    pub fn resync_remote_playback(
+        &mut self,
+        playback: Option<rspotify::model::CurrentPlaybackContext>,
+    ) -> RemoteUpdate {
+        self.set_remote_playback_at(playback, true, std::time::Instant::now())
     }
 
     fn set_remote_playback_at(
@@ -57,7 +69,7 @@ impl PlayerState {
         playback: Option<rspotify::model::CurrentPlaybackContext>,
         resync_optimistic: bool,
         fetched_at: std::time::Instant,
-    ) -> bool {
+    ) -> RemoteUpdate {
         let prev_name = item_name(self.currently_playing());
         self.remote = Some(RemoteFetch {
             playback,
@@ -65,6 +77,11 @@ impl PlayerState {
         });
         let curr_name = item_name(self.currently_playing());
         let new_item = prev_name != curr_name && !curr_name.is_empty();
+        let update = if new_item {
+            RemoteUpdate::NewItem
+        } else {
+            RemoteUpdate::SameItem
+        };
 
         let stale = match (&self.optimistic, self.remote_playback()) {
             (Some(bp), Some(p)) => bp.device_id != p.device.id || new_item,
@@ -84,7 +101,7 @@ impl PlayerState {
                 playback
             });
         }
-        new_item
+        update
     }
 
     /// Applies a player request's outcome to the optimistic snapshot. A patch is dropped
@@ -218,7 +235,7 @@ fn item_name(item: Option<&rspotify::model::PlayableItem>) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::PlayerState;
+    use super::{PlayerState, RemoteUpdate};
     use crate::state::test_support::{playback_context, track};
     use crate::state::PlaybackMetadata;
     use crate::state::{BufferUpdate, MuteChange, PlaybackMetadataPatch};
@@ -231,7 +248,7 @@ mod tests {
         fetched_at: Instant,
     ) -> PlayerState {
         let mut player = PlayerState::default();
-        let _ = player.set_remote_playback_at(
+        player.set_remote_playback_at(
             Some(playback_context(is_playing, progress, None)),
             true,
             fetched_at,
@@ -292,7 +309,7 @@ mod tests {
         assert_eq!(player.playback_progress(), None);
         assert!(player.current_playback().is_none());
 
-        let _ = player.set_remote_playback(None, true);
+        player.resync_remote_playback(None);
 
         assert_eq!(player.playback_progress(), None);
         assert!(player.current_playback().is_none());
@@ -305,7 +322,7 @@ mod tests {
     /// A player whose optimistic snapshot was synced from a playing `"song"`.
     fn synced_player() -> PlayerState {
         let mut player = PlayerState::default();
-        let _ = player.set_remote_playback(Some(playing("song")), true);
+        player.resync_remote_playback(Some(playing("song")));
         player
     }
 
@@ -401,9 +418,9 @@ mod tests {
         let mut player = PlayerState::default();
         assert!(player.awaiting_first_fetch());
 
-        let new_item = player.set_remote_playback(Some(playing("song")), false);
+        let update = player.refresh_remote_playback(Some(playing("song")));
 
-        assert!(new_item);
+        assert_eq!(update, RemoteUpdate::NewItem);
         assert!(!player.awaiting_first_fetch());
         assert_eq!(
             player.optimistic(),
@@ -423,9 +440,9 @@ mod tests {
     fn no_remote_playback_clears_both_snapshots_but_ends_the_wait() {
         let mut player = synced_player();
 
-        let new_item = player.set_remote_playback(None, false);
+        let update = player.refresh_remote_playback(None);
 
-        assert!(!new_item);
+        assert_eq!(update, RemoteUpdate::SameItem);
         assert!(!player.awaiting_first_fetch());
         assert!(player.remote_playback().is_none());
         assert!(player.current_playback().is_none());
@@ -437,9 +454,9 @@ mod tests {
         let mut player = synced_player();
         player.set_playing(false);
 
-        let new_item = player.set_remote_playback(Some(playing("song")), false);
+        let update = player.refresh_remote_playback(Some(playing("song")));
 
-        assert!(!new_item);
+        assert_eq!(update, RemoteUpdate::SameItem);
         assert!(!player.optimistic().expect("optimistic").is_playing);
     }
 
@@ -448,9 +465,9 @@ mod tests {
         let mut player = synced_player();
         player.set_playing(false);
 
-        let new_item = player.set_remote_playback(Some(playing("song")), true);
+        let update = player.resync_remote_playback(Some(playing("song")));
 
-        assert!(!new_item);
+        assert_eq!(update, RemoteUpdate::SameItem);
         assert!(player.optimistic().expect("optimistic").is_playing);
     }
 
@@ -459,9 +476,9 @@ mod tests {
         let mut player = synced_player();
         player.set_playing(false);
 
-        let new_item = player.set_remote_playback(Some(playing("next song")), false);
+        let update = player.refresh_remote_playback(Some(playing("next song")));
 
-        assert!(new_item);
+        assert_eq!(update, RemoteUpdate::NewItem);
         assert!(player.optimistic().expect("optimistic").is_playing);
     }
 
@@ -472,9 +489,9 @@ mod tests {
         let mut on_other_device = playing("song");
         on_other_device.device.id = Some("other".to_string());
 
-        let new_item = player.set_remote_playback(Some(on_other_device), false);
+        let update = player.refresh_remote_playback(Some(on_other_device));
 
-        assert!(!new_item);
+        assert_eq!(update, RemoteUpdate::SameItem);
         let optimistic = player.optimistic().expect("optimistic");
         assert!(optimistic.is_playing);
         assert_eq!(optimistic.device_id.as_deref(), Some("other"));
@@ -491,7 +508,7 @@ mod tests {
         let mut muted = playing("song");
         muted.device.volume_percent = Some(0);
 
-        let _ = player.set_remote_playback(Some(muted), true);
+        player.resync_remote_playback(Some(muted));
 
         let optimistic = player.optimistic().expect("optimistic");
         assert_eq!(optimistic.mute_state, Some(50));
@@ -506,7 +523,7 @@ mod tests {
             ..PlaybackMetadataPatch::default()
         }));
 
-        let _ = player.set_remote_playback(Some(playing("song")), true);
+        player.resync_remote_playback(Some(playing("song")));
 
         let optimistic = player.optimistic().expect("optimistic");
         assert_eq!(optimistic.mute_state, None);

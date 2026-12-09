@@ -203,7 +203,7 @@ mod tests {
             remote.shuffle_state = p.shuffle_state;
             remote
         });
-        let _ = player.set_remote_playback(remote, true);
+        player.resync_remote_playback(remote);
         Arc::new(State::for_test(
             UIState::default(),
             player,
