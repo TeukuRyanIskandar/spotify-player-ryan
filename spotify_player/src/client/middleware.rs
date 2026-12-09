@@ -40,15 +40,32 @@ impl CachedResponse {
     }
 
     fn to_response(&self) -> Response {
-        let mut response = http::Response::builder()
-            .status(self.status)
-            .version(self.version)
-            .url(self.url.clone())
-            .body(self.body.to_vec())
-            .expect("cached Spotify API response is valid");
-        *response.headers_mut() = self.headers.clone();
-        response.into()
+        rebuild_response(
+            self.status,
+            self.version,
+            self.headers.clone(),
+            self.url.clone(),
+            self.body.to_vec(),
+        )
     }
+}
+
+/// Builds a `reqwest::Response` from parts of a response whose body was already read.
+pub(crate) fn rebuild_response(
+    status: StatusCode,
+    version: Version,
+    headers: HeaderMap,
+    url: Url,
+    body: Vec<u8>,
+) -> Response {
+    let mut response = http::Response::builder()
+        .status(status)
+        .version(version)
+        .url(url)
+        .body(body)
+        .expect("rebuilt Spotify API response is valid");
+    *response.headers_mut() = headers;
+    response.into()
 }
 
 #[derive(Clone, Debug)]
