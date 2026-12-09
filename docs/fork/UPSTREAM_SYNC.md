@@ -106,8 +106,10 @@ on each sync, check whether it does, and if so revisit this fallback rather than
 
 `spotify_player/src/client/mod.rs` re-fetches the queue after an add to it: the
 `AppClient::refresh_queue_after_add` helper and its calls in the `AddPlayableToQueue` and
-`AddAlbumToQueue` arms of `handle_request`. Upstream re-fetches only on a song change. If
-upstream starts re-fetching after an add, drop the helper and both calls.
+`AddAlbumToQueue` arms of `handle_request`; the `AddAlbumToQueue` arm also stops at a failed
+add without `?` so the re-fetch still runs. Upstream re-fetches only on a song change. If
+upstream starts re-fetching after an add, drop the helper and both calls and restore
+upstream's `?` loop.
 
 To list every fork delta, marked or not:
 

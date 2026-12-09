@@ -370,6 +370,8 @@ impl AppClient {
     /// Re-fetch the queue so an item just added shows up; a failure is logged, not returned,
     /// so it never fails the add itself.
     async fn refresh_queue_after_add(&self, state: &SharedState) {
+        // A fetch straight after the add can still return the old queue.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         match self.current_user_queue().await {
             Ok(queue) => state.player.write().queue = Some(queue),
             Err(err) => tracing::warn!("Failed to refresh the queue after adding to it: {err:#}"),
@@ -570,12 +572,20 @@ impl AppClient {
                 let album_context = self.album_context(album_id).await?;
 
                 if let Context::Album { album: _, tracks } = album_context {
+                    // FORK: upstream returns on the first failed add with `?`; here the
+                    // queue is re-fetched once after the adds, even after a failure (earlier
+                    // tracks were already added), as for `AddPlayableToQueue`.
+                    let mut added = Ok(());
                     for track in tracks {
-                        self.add_item_to_queue(PlayableId::Track(track.id), None)
-                            .await?;
+                        added = self
+                            .add_item_to_queue(PlayableId::Track(track.id), None)
+                            .await;
+                        if added.is_err() {
+                            break;
+                        }
                     }
-                    // FORK: as for `AddPlayableToQueue`, once after all tracks are added.
                     self.refresh_queue_after_add(state).await;
+                    added?;
                 }
             }
             ClientRequest::DeleteTrackFromPlaylist(playlist_id, track_id) => {
