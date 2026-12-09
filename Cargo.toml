@@ -16,6 +16,11 @@ librespot-metadata = { git = "https://github.com/stefanbd/librespot", rev = "afb
 librespot-oauth = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
 librespot-playback = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
 librespot-protocol = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
+# rspotify-model 0.16.1 requires fields Spotify no longer sends to new developer apps
+# (FullAlbum.genres/external_ids, FullTrack.external_ids, episode `language`), so whole
+# pages fail with `missing field`. Upstream: ramsayleung/rspotify#550.
+# Revert to crates.io once a release containing the fix is published.
+rspotify-model = { git = "https://github.com/TeukuRyanIskandar/rspotify", rev = "0ba5d1dae239e31997098e6db7cb4f1aead8ce28" }
 
 [profile.release]
 debug = 1
