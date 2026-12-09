@@ -104,11 +104,16 @@ mod tests {
 
     /// A Spotify track on album `"album"` by `"artist"`, with one cover image.
     fn track_with_cover() -> PlayableItem {
+        track_with_cover_and_album_id(Some("4aawyAB9vmqN3uQ7FjRGTy"))
+    }
+
+    /// Like [`track_with_cover`], with album id `album_id`.
+    fn track_with_cover_and_album_id(album_id: Option<&str>) -> PlayableItem {
         let track = serde_json::from_value(serde_json::json!({
             "album": {
                 "album_type": null, "external_urls": {}, "href": null,
                 "artists": [{"external_urls": {}, "name": "artist"}],
-                "id": "4aawyAB9vmqN3uQ7FjRGTy",
+                "id": album_id,
                 "images": [{"url": "https://i.scdn.co/image/cover", "height": 640, "width": 640}],
                 "name": "album",
             },
@@ -129,6 +134,45 @@ mod tests {
         PlayableItem::Track(track)
     }
 
+    /// An episode of show `"show"` by `"publisher"`, with the show's `images`.
+    fn episode(show_images: &serde_json::Value) -> PlayableItem {
+        let episode = serde_json::from_value(serde_json::json!({
+            "audio_preview_url": null,
+            "description": "",
+            "duration_ms": 1_800_000,
+            "explicit": false,
+            "external_urls": {},
+            "href": "",
+            "id": "512ojhOuo1ktJprKbVcKyQ",
+            "images": [],
+            "is_externally_hosted": false,
+            "is_playable": true,
+            "language": "en",
+            "languages": ["en"],
+            "name": "episode",
+            "release_date": "2026-01-01",
+            "release_date_precision": "day",
+            "resume_point": null,
+            "show": {
+                "copyrights": [],
+                "description": "",
+                "explicit": false,
+                "external_urls": {},
+                "href": "",
+                "id": "38bS44xjbVVZ3No3ByF1dJ",
+                "images": show_images,
+                "is_externally_hosted": null,
+                "languages": ["en"],
+                "media_type": "audio",
+                "name": "show",
+                "publisher": "publisher",
+            },
+            "type": "episode",
+        }))
+        .expect("valid episode json");
+        PlayableItem::Episode(episode)
+    }
+
     #[test]
     fn track_with_cover_fetches_it_into_the_image_cache() {
         let item = track_with_cover();
@@ -145,6 +189,43 @@ mod tests {
     #[test]
     fn local_track_is_notified_without_a_cover() {
         let item = track("local track", None);
+
+        assert_eq!(
+            new_playback_cover(&item, Path::new("/cache")),
+            NewPlaybackCover::NoCover
+        );
+    }
+
+    /// Pins current behaviour: the cache filename needs the album id, so a track with a cover
+    /// URL but no album id is notified without a cover rather than fetching it.
+    #[test]
+    fn track_with_cover_but_no_album_id_is_notified_without_a_cover() {
+        let item = track_with_cover_and_album_id(None);
+
+        assert_eq!(
+            new_playback_cover(&item, Path::new("/cache")),
+            NewPlaybackCover::NoCover
+        );
+    }
+
+    #[test]
+    fn episode_with_show_image_fetches_it_into_the_image_cache() {
+        let item = episode(&serde_json::json!([
+            {"url": "https://i.scdn.co/image/show", "height": 640, "width": 640}
+        ]));
+
+        assert_eq!(
+            new_playback_cover(&item, Path::new("/cache")),
+            NewPlaybackCover::Cover {
+                url: "https://i.scdn.co/image/show",
+                path: Path::new("/cache/image/show-publisher-cover-38bS44.jpg").to_path_buf(),
+            }
+        );
+    }
+
+    #[test]
+    fn episode_without_show_image_is_notified_without_a_cover() {
+        let item = episode(&serde_json::json!([]));
 
         assert_eq!(
             new_playback_cover(&item, Path::new("/cache")),
