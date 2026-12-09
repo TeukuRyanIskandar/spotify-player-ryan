@@ -8,9 +8,9 @@ use crate::{
     auth::AuthConfig,
     state::{
         store_data_into_file_cache, Album, AlbumId, Artist, ArtistId, Category, Context, ContextId,
-        Device, FileCacheKey, Item, ItemId, MemoryCaches, Playback, PlaybackMetadata, Playlist,
-        PlaylistFolderItem, PlaylistId, SearchResults, SharedState, Show, ShowId, Track, TrackId,
-        UserId, TTL_CACHE_DURATION, USER_LIKED_TRACKS_URI, USER_RECENTLY_PLAYED_TRACKS_URI,
+        Device, FileCacheKey, Item, ItemId, MemoryCaches, Playback, Playlist, PlaylistFolderItem,
+        PlaylistId, SearchResults, SharedState, Show, ShowId, Track, TrackId, UserId,
+        TTL_CACHE_DURATION, USER_LIKED_TRACKS_URI, USER_RECENTLY_PLAYED_TRACKS_URI,
         USER_TOP_TRACKS_URI,
     },
 };
@@ -202,7 +202,8 @@ impl AppClient {
                     }
 
                     // if playback exists, don't connect to a new device
-                    if state.player.read().playback.is_some() {
+                    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                    if state.player.read().remote_playback().is_some() {
                         tracing::info!("Playback already exists, skipping device connection.");
                         continue;
                     }
@@ -238,7 +239,9 @@ impl AppClient {
                                 }
                             }
                             // upon new connection, reset the buffered playback
-                            state.player.write().buffered_playback = None;
+                            // FORK: via `PlayerState::reset_optimistic`; keep while the
+                            // snapshot is private.
+                            state.player.write().reset_optimistic();
                             client.update_playback_non_blocking(&state);
                             break;
                         }
@@ -258,8 +261,8 @@ impl AppClient {
             state
                 .player
                 .read()
-                .buffered_playback
-                .as_ref()
+                // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+                .optimistic()
                 .is_some_and(|p| p.is_playing)
         });
 
@@ -1556,58 +1559,19 @@ impl AppClient {
         state: &SharedState,
         reset_buffered_playback: bool,
     ) -> Result<()> {
-        let new_playback = {
-            // update the playback state
-            let playback = self.current_playback2().await?;
+        let playback = self.current_playback2().await?;
+        // FORK: `PlayerState` reconciles its optimistic snapshot (upstream did it inline
+        // here); keep while `PlayerState` owns that logic.
+        let update = {
             let mut player = state.player.write();
-
-            let prev_item = player.currently_playing();
-
-            let prev_name = match prev_item {
-                Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
-                Some(rspotify::model::PlayableItem::Episode(episode)) => episode.name.clone(),
-                Some(rspotify::model::PlayableItem::Unknown(_)) | None => String::new(),
-            };
-
-            player.playback = playback;
-            player.playback_last_updated_time = Some(std::time::Instant::now());
-
-            let curr_item = player.currently_playing();
-
-            let curr_name = match curr_item {
-                Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
-                Some(rspotify::model::PlayableItem::Episode(episode)) => episode.name.clone(),
-                Some(rspotify::model::PlayableItem::Unknown(_)) | None => String::new(),
-            };
-
-            let new_playback = prev_name != curr_name && !curr_name.is_empty();
-            // check if we need to update the buffered playback
-            let needs_update = match (&player.buffered_playback, &player.playback) {
-                (Some(bp), Some(p)) => bp.device_id != p.device.id || new_playback,
-                (None, None) => false,
-                _ => true,
-            };
-
-            if reset_buffered_playback || needs_update {
-                player.buffered_playback = player.playback.as_ref().map(|p| {
-                    let mut playback = PlaybackMetadata::from_playback(p);
-
-                    // handle additional data from the previous buffered state
-                    // that is not available in a standard Spotify playback's state
-                    if let Some(bp) = &player.buffered_playback {
-                        if let Some(volume) = bp.mute_state {
-                            playback.volume = Some(volume);
-                        }
-                        playback.mute_state = bp.mute_state;
-                    }
-                    playback
-                });
+            if reset_buffered_playback {
+                player.resync_remote_playback(playback)
+            } else {
+                player.refresh_remote_playback(playback)
             }
-
-            new_playback
         };
 
-        if !new_playback {
+        if update == crate::state::RemoteUpdate::NotNewItem {
             return Ok(());
         }
         self.handle_new_playback_event(state).await?;

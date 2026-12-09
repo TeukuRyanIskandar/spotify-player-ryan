@@ -26,8 +26,8 @@ pub async fn start_client_handler(
     client: &super::AppClient,
     client_sub: &flume::Receiver<ClientRequest>,
 ) {
-    // FORK: player requests read-modify-write `buffered_playback`, so they run one at a time
-    // in `player_queue` instead of each in its own task. Keep unless upstream serializes them.
+    // FORK: player requests read-modify-write the optimistic playback snapshot, so they run one
+    // at a time in `player_queue` instead of each in its own task. Keep unless upstream serializes them.
     let (player_pub, player_sub) = flume::unbounded();
     tokio::task::spawn({
         let state = state.clone();
@@ -91,7 +91,8 @@ fn handle_playback_change_event(
     handler_state: &mut PlayerEventHandlerState,
 ) -> anyhow::Result<()> {
     let player = state.player.read();
-    let Some(playback) = player.buffered_playback.as_ref() else {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    let Some(playback) = player.optimistic() else {
         return Ok(());
     };
     // `id` is `None` for local files: they have no Spotify id, so they get a
@@ -287,14 +288,16 @@ pub fn start_player_event_watcher(state: &SharedState, client_pub: &flume::Sende
     }
 }
 
+// FORK: fork-added tests of the local-track and id-less queue-head handling above; keep
+// while the fork owns those fallbacks.
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Instant};
 
     use super::{handle_playback_change_event, ClientRequest, PlayerEventHandlerState};
     use crate::state::{
-        test_support::playback_context, AppData, PlaybackMetadata, PlayerState, SharedState, State,
-        UIState,
+        test_support::{playback_context, track},
+        AppData, PlayerState, SharedState, State, UIState,
     };
 
     const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
@@ -316,51 +319,21 @@ mod tests {
         }
     }
 
-    /// A track as the Web API returns it; local files have a `null` id.
-    fn track(id: Option<&str>) -> rspotify::model::PlayableItem {
-        let track = serde_json::from_value(serde_json::json!({
-            "album": {
-                "album_type": null, "artists": [], "external_urls": {}, "href": null,
-                "id": null, "images": [], "name": "album",
-            },
-            "artists": [],
-            "disc_number": 1,
-            "duration_ms": 180_000,
-            "explicit": false,
-            "external_urls": {},
-            "href": null,
-            "id": id,
-            "is_local": id.is_none(),
-            "name": "track",
-            "preview_url": null,
-            "track_number": 1,
-            "type": "track",
-        }))
-        .expect("valid track json");
-        rspotify::model::PlayableItem::Track(track)
-    }
-
-    fn player_playing(item: rspotify::model::PlayableItem) -> PlayerState {
-        let playback = playback_context(true, Some(chrono::Duration::seconds(10)), Some(item));
-        PlayerState {
-            buffered_playback: Some(PlaybackMetadata {
-                device_name: "device".to_string(),
-                device_id: Some("device".to_string()),
-                volume: Some(50),
-                is_playing: true,
-                repeat_state: rspotify::model::RepeatState::Off,
-                shuffle_state: false,
-                mute_state: None,
-            }),
-            playback: Some(playback),
-            playback_last_updated_time: Some(Instant::now()),
-            ..PlayerState::default()
-        }
+    /// `item` playing at `progress_secs` on `"device"`, optimistic snapshot synced.
+    fn player_playing(item: rspotify::model::PlayableItem, progress_secs: i64) -> PlayerState {
+        let playback = playback_context(
+            true,
+            Some(chrono::Duration::seconds(progress_secs)),
+            Some(item),
+        );
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback));
+        player
     }
 
     #[test]
     fn local_track_mid_play_sends_no_requests() {
-        let state = state_with(player_playing(track(None)));
+        let state = state_with(player_playing(track("track", None), 10));
         let (client_pub, client_sub) = flume::unbounded();
 
         handle_playback_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
@@ -370,11 +343,7 @@ mod tests {
 
     #[test]
     fn ended_local_track_refreshes_playback_once() {
-        let mut player = player_playing(track(None));
-        if let Some(playback) = player.playback.as_mut() {
-            playback.progress = Some(chrono::Duration::seconds(180));
-        }
-        let state = state_with(player);
+        let state = state_with(player_playing(track("track", None), 180));
         let (client_pub, client_sub) = flume::unbounded();
         let mut handler_state = handler_state();
 
@@ -390,9 +359,9 @@ mod tests {
 
     #[test]
     fn queue_head_without_id_triggers_queue_refresh() {
-        let mut player = player_playing(track(Some(TRACK_ID)));
+        let mut player = player_playing(track("track", Some(TRACK_ID)), 10);
         player.queue = Some(rspotify::model::CurrentUserQueue {
-            currently_playing: Some(track(None)),
+            currently_playing: Some(track("track", None)),
             queue: vec![],
         });
         let state = state_with(player);

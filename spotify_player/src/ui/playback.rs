@@ -26,7 +26,8 @@ pub fn render_playback_window(
     let rect = construct_and_render_block("Playback", &ui.theme, Borders::ALL, frame, rect);
 
     let player = state.player.read();
-    if let Some(ref playback) = player.playback {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if let Some(playback) = player.remote_playback() {
         if let Some(item) = &playback.item {
             // Carve off the visualization rows here, inside the active-playback
             // branch, so the full rect is used when there is nothing playing.
@@ -115,7 +116,8 @@ pub fn render_playback_window(
                 }
             };
 
-            if let Some(ref playback) = player.buffered_playback {
+            // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+            if let Some(playback) = player.optimistic() {
                 let playback_text = construct_playback_text(ui, state, item, playback);
                 let playback_desc = Paragraph::new(playback_text);
                 frame.render_widget(playback_desc, metadata_rect);
@@ -130,10 +132,9 @@ pub fn render_playback_window(
                 }
             };
 
-            let progress = std::cmp::min(
-                player.playback_progress().expect("non-empty playback"),
-                duration,
-            );
+            // FORK: upstream panics when Spotify reports a playing item without progress;
+            // render it at 0 instead. Keep unless upstream handles the missing progress.
+            let progress = std::cmp::min(player.playback_progress().unwrap_or_default(), duration);
             render_playback_progress_bar(frame, ui, progress, duration, progress_bar_rect);
             #[cfg(feature = "streaming")]
             if let Some(vis_r) = vis_rect {
@@ -150,7 +151,8 @@ pub fn render_playback_window(
         ui.last_cover_image_render_info = ImageRenderInfo::default();
     }
 
-    if player.playback_last_updated_time.is_none() {
+    // FORK: `PlayerState` accessor (fields private since Phase 5a); keep while they are.
+    if player.awaiting_first_fetch() {
         // Still waiting for the first successful playback fetch — show animated loading indicator
         const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let frame_idx = (std::time::SystemTime::now()
@@ -342,7 +344,13 @@ fn construct_playback_text(
             },
             "{genres}" => match playable {
                 rspotify::model::PlayableItem::Track(full_track) => {
-                    let genre = match data.caches.genres.get(&full_track.artists[0].name) {
+                    // FORK: upstream indexes `artists[0]` and panics on an artist-less track;
+                    // one renders "no genre" here. Keep unless upstream guards the index.
+                    let genres = full_track
+                        .artists
+                        .first()
+                        .and_then(|artist| data.caches.genres.get(&artist.name));
+                    let genre = match genres {
                         Some(genres) => &format_genres(genres, configs.app_config.genre_num),
                         None => "no genre",
                     };
@@ -485,5 +493,65 @@ fn split_rect_for_playback_window(state: &SharedState, rect: Rect) -> (Rect, Rec
 
             (chunks[1], chunks[0])
         }
+    }
+}
+
+// FORK: fork-added render tests; keep while the fork owns the progress and genres fallbacks
+// above.
+#[cfg(test)]
+mod tests {
+    use crate::state::test_support::{artist, playback_context, track};
+    use crate::state::{AppData, PlayerState, State, UIState};
+
+    /// The playback window, rendered with the default config, for a playback of `item`.
+    fn render_playback_of(
+        item: rspotify::model::PlayableItem,
+        progress: Option<chrono::Duration>,
+    ) -> String {
+        crate::config::init_default_config_for_test();
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback_context(true, progress, Some(item))));
+        let state = std::sync::Arc::new(State::for_test(
+            UIState::default(),
+            player,
+            AppData::empty(),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).expect("terminal");
+
+        terminal
+            .draw(|frame| {
+                let mut ui = state.ui.lock();
+                super::render_playback_window(frame, &state, &mut ui, frame.area());
+            })
+            .expect("draw");
+
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    #[test]
+    fn playing_item_without_progress_renders_zero_progress() {
+        let mut item = track("song", None);
+        if let rspotify::model::PlayableItem::Track(track) = &mut item {
+            track.artists.push(artist("artist"));
+        }
+
+        let rendered = render_playback_of(item, None);
+
+        assert!(rendered.contains("0:00/3:00"), "{rendered}");
+    }
+
+    #[test]
+    fn track_without_artists_renders_no_genre() {
+        // The default playback format includes `{genres}`, looked up by the first artist.
+        let rendered = render_playback_of(track("song", None), Some(chrono::Duration::zero()));
+
+        assert!(rendered.contains("no genre"), "{rendered}");
     }
 }

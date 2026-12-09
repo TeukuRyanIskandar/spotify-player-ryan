@@ -8,9 +8,9 @@ use futures::FutureExt as _;
 use rspotify::prelude::OAuthClient as _;
 use tracing::Instrument;
 
-use super::player_plan::{self, BufferUpdate, PlayerApiCall};
+use super::player_plan::{self, PlayerApiCall};
 use super::PlayerRequest;
-use crate::state::{PlaybackMetadata, SharedState};
+use crate::state::{BufferUpdate, PlaybackMetadata, SharedState};
 
 /// Issues the Spotify player API calls a `player_plan::Plan` asks for.
 pub trait PlayerApi: Sync {
@@ -72,7 +72,7 @@ pub async fn run_player_queue<A: PlayerApi>(
         let span = tracing::info_span!("player_request", request = ?request);
         // A panic is caught here rather than by spawning a task per request, because each
         // request must finish before the next one plans against the buffer. No lock is held
-        // across an API call, so a panic cannot leave `buffered_playback` half-written.
+        // across an API call, so a panic cannot leave the optimistic snapshot half-written.
         let handled = AssertUnwindSafe(handle_player_request(api, state, request))
             .catch_unwind()
             .instrument(span)
@@ -106,20 +106,11 @@ async fn handle_player_request<A: PlayerApi>(
     state: &SharedState,
     request: PlayerRequest,
 ) -> Result<()> {
-    let playback = state.player.read().buffered_playback.clone();
+    let playback = state.player.read().optimistic().cloned();
     let update = execute_player_request(api, request, playback.as_ref()).await?;
-    let buffered_playback = &mut state.player.write().buffered_playback;
-    match update {
-        BufferUpdate::Clear => *buffered_playback = None,
-        // Applied to the buffer as it is *now*, so fields written concurrently (e.g.
-        // `is_playing` from the integrated player) survive. If the buffer was cleared
-        // mid-request, the patch is dropped rather than resurrecting the stale snapshot.
-        BufferUpdate::Patch(patch) => {
-            if let Some(playback) = buffered_playback.as_mut() {
-                patch.apply(playback);
-            }
-        }
-    }
+    // Applied to the snapshot as it is *now*, so fields written concurrently (e.g.
+    // `is_playing` from the integrated player) survive.
+    state.player.write().apply_buffer_update(update);
     Ok(())
 }
 
@@ -127,10 +118,8 @@ async fn handle_player_request<A: PlayerApi>(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use rspotify::model::RepeatState;
-
     use super::*;
-    use crate::state::{AppData, PlayerState, State, UIState};
+    use crate::state::{test_support::playback_context, AppData, PlayerState, State, UIState};
 
     type Hook = Box<dyn Fn(&PlayerApiCall) + Send + Sync>;
 
@@ -186,31 +175,32 @@ mod tests {
         }
     }
 
-    fn playing() -> PlaybackMetadata {
-        PlaybackMetadata {
-            device_name: "speaker".to_string(),
-            device_id: Some("dev-1".to_string()),
-            volume: Some(40),
-            is_playing: true,
-            repeat_state: RepeatState::Off,
-            shuffle_state: false,
-            mute_state: None,
-        }
+    /// A remote playback playing on `"dev-1"` at volume 40.
+    fn playing_remote() -> rspotify::model::CurrentPlaybackContext {
+        let mut remote = playback_context(true, None, None);
+        remote.device.name = "speaker".to_string();
+        remote.device.id = Some("dev-1".to_string());
+        remote.device.volume_percent = Some(40);
+        remote
     }
 
-    fn state_with(buffered_playback: Option<PlaybackMetadata>) -> SharedState {
+    /// The optimistic snapshot a state built from `playing_remote()` starts with.
+    fn playing() -> PlaybackMetadata {
+        PlaybackMetadata::from_playback(&playing_remote())
+    }
+
+    fn state_with(remote: Option<rspotify::model::CurrentPlaybackContext>) -> SharedState {
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(remote);
         Arc::new(State::for_test(
             UIState::default(),
-            PlayerState {
-                buffered_playback,
-                ..PlayerState::default()
-            },
+            player,
             AppData::empty(),
         ))
     }
 
     fn buffered(state: &SharedState) -> Option<PlaybackMetadata> {
-        state.player.read().buffered_playback.clone()
+        state.player.read().optimistic().cloned()
     }
 
     /// Queues `requests` back-to-back and runs the queue until it drains; returns how many
@@ -228,7 +218,7 @@ mod tests {
 
     #[tokio::test]
     async fn back_to_back_toggles_pause_then_resume() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
         let handled = run(
@@ -253,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn volume_then_toggle_mute_remembers_the_new_volume() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
         run(
@@ -281,7 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn back_to_back_volume_changes_accumulate() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
         let offset = |offset| PlayerRequest::VolumeChange { offset };
@@ -304,14 +294,12 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_is_playing_write_survives_a_volume_request() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::with_hook({
             let state = state.clone();
             // What `streaming.rs` does when the integrated player reports a pause.
             move |_| {
-                if let Some(playback) = state.player.write().buffered_playback.as_mut() {
-                    playback.is_playing = false;
-                }
+                state.player.write().set_playing(false);
             }
         });
 
@@ -324,7 +312,7 @@ mod tests {
 
     #[tokio::test]
     async fn transfer_clears_the_buffer() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
         run(
@@ -348,11 +336,11 @@ mod tests {
 
     #[tokio::test]
     async fn patch_is_dropped_when_the_buffer_is_cleared_mid_request() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::with_hook({
             let state = state.clone();
             // e.g. a reconnect resetting the buffer while the request is in flight.
-            move |_| state.player.write().buffered_playback = None
+            move |_| state.player.write().reset_optimistic()
         });
 
         let handled = run(&api, &state, vec![PlayerRequest::Shuffle]).await;
@@ -363,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn panicking_request_refreshes_playback_and_does_not_stop_the_queue() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = RecordingApi::with_hook(|call| {
             if matches!(call, PlayerApiCall::Next) {
                 panic!("simulated panic in a player API call");
@@ -412,7 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_failing_after_an_earlier_call_refreshes_playback() {
-        let state = state_with(Some(playing()));
+        let state = state_with(Some(playing_remote()));
         let api = FailsSecondCallApi::default();
 
         let handled = run(

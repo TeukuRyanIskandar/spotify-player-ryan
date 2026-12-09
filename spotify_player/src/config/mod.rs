@@ -542,6 +542,18 @@ pub fn set_config(configs: Configs) {
         .expect("configs should be initialized only once");
 }
 
+// FORK: test-only default configs for code that reads `get_config()`; fork-only, keep.
+/// Initializes the global configs to their defaults unless already set.
+#[cfg(test)]
+pub fn init_default_config_for_test() {
+    CONFIGS.get_or_init(|| Configs {
+        app_config: AppConfig::default(),
+        keymap_config: KeymapConfig::default(),
+        theme_config: ThemeConfig::default(),
+        cache_folder: std::env::temp_dir(),
+    });
+}
+
 // Apply a CLI config override to the application config.
 // Serializes the config to TOML, navigates to the key via dot-notation,
 // overrides the value, and deserializes back into AppConfig.

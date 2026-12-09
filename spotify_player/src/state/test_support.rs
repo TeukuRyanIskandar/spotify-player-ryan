@@ -67,3 +67,33 @@ pub fn playback_context(
         actions: rspotify::model::Actions::default(),
     }
 }
+
+/// A three-minute track as the Web API returns it; local files have a `null` id.
+pub fn track(name: &str, id: Option<&str>) -> rspotify::model::PlayableItem {
+    let track = serde_json::from_value(serde_json::json!({
+        "album": {
+            "album_type": null, "artists": [], "external_urls": {}, "href": null,
+            "id": null, "images": [], "name": "album",
+        },
+        "artists": [],
+        "disc_number": 1,
+        "duration_ms": 180_000,
+        "explicit": false,
+        "external_urls": {},
+        "href": null,
+        "id": id,
+        "is_local": id.is_none(),
+        "name": name,
+        "preview_url": null,
+        "track_number": 1,
+        "type": "track",
+    }))
+    .expect("valid track json");
+    rspotify::model::PlayableItem::Track(track)
+}
+
+/// An artist as the Web API embeds it in a track, with no id or links.
+pub fn artist(name: &str) -> rspotify::model::SimplifiedArtist {
+    serde_json::from_value(serde_json::json!({"external_urls": {}, "name": name}))
+        .expect("valid artist json")
+}
