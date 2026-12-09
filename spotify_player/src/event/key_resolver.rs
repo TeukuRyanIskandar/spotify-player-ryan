@@ -3,7 +3,7 @@
 use crossterm::event::KeyCode;
 
 use crate::{
-    config::keymap::KeymapConfig,
+    config::KeymapConfig,
     key::{Key, KeySequence},
 };
 
@@ -23,55 +23,66 @@ impl Default for KeyInput {
     }
 }
 
-/// The sequence to dispatch after `key` is pressed: the pending sequence extended by `key`,
-/// or `key` alone when the extension is not a prefix of any keymap or action.
-pub fn push_key(prev: &KeyInput, key: Key, keymap: &KeymapConfig) -> KeySequence {
-    let mut sequence = prev.sequence.clone();
-    sequence.keys.push(key);
-    if keymap.has_matched_prefix(&sequence) {
-        sequence
-    } else {
-        KeySequence { keys: vec![key] }
+/// A key press awaiting dispatch: the sequence to dispatch and the count prefix to apply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub attempted: KeySequence,
+    pub count: Option<usize>,
+    key: Key,
+}
+
+/// Extends `prev` with `key`, falling back to `key` alone when the extension is not a prefix
+/// of any keymap or action.
+pub fn push_key(prev: &KeyInput, key: Key, keymap: &KeymapConfig) -> Pending {
+    let mut attempted = prev.sequence.clone();
+    attempted.keys.push(key);
+    if !keymap.has_matched_prefix(&attempted) {
+        attempted = KeySequence { keys: vec![key] };
+    }
+    Pending {
+        attempted,
+        count: prev.count,
+        key,
     }
 }
 
-/// The pending input after `attempted` (ending in `key`) was dispatched.
-pub fn after_dispatch(
-    prev: &KeyInput,
-    key: Key,
-    attempted: KeySequence,
-    handled: bool,
-) -> KeyInput {
-    if handled {
-        return KeyInput::default();
-    }
-    match key {
-        // A digit never completes a pending sequence: it extends the count prefix instead.
-        Key::None(KeyCode::Char(c)) if c.is_ascii_digit() => {
-            let digit = c.to_digit(10).unwrap_or_default() as usize;
-            KeyInput {
-                sequence: KeySequence { keys: vec![] },
-                count: match prev.count {
-                    Some(count) => Some(count * 10 + digit),
-                    // a leading `0` is not a count
-                    None => (digit > 0).then_some(digit),
-                },
-            }
+impl Pending {
+    /// The pending input after dispatching `self.attempted`.
+    ///
+    /// Invariant: `count` is the pre-dispatch count prefix. Handlers only read
+    /// `ui.count_prefix`/`ui.input_key_sequence`, so dispatch cannot change it.
+    pub fn resolve(self, handled: bool) -> KeyInput {
+        if handled {
+            return KeyInput::default();
         }
-        // the attempted sequence may be the prefix of a longer binding
-        _ => KeyInput {
-            sequence: attempted,
-            count: None,
-        },
+        match self.key {
+            // An unhandled digit extends the count prefix and drops the pending sequence.
+            Key::None(KeyCode::Char(c)) if c.is_ascii_digit() => {
+                let digit = c.to_digit(10).unwrap_or_default() as usize;
+                KeyInput {
+                    sequence: KeySequence { keys: vec![] },
+                    count: match self.count {
+                        Some(count) => Some(count * 10 + digit),
+                        // a leading `0` is not a count
+                        None => (digit > 0).then_some(digit),
+                    },
+                }
+            }
+            // the attempted sequence may be the prefix of a longer binding
+            _ => KeyInput {
+                sequence: self.attempted,
+                count: None,
+            },
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{after_dispatch, push_key, KeyInput};
+    use super::{push_key, KeyInput};
     use crate::{
         command::Command,
-        config::keymap::{Keymap, KeymapConfig},
+        config::{Keymap, KeymapConfig},
         key::{Key, KeySequence},
     };
 
@@ -85,6 +96,7 @@ mod tests {
                 bind("g g", Command::SelectFirstOrScrollToTop),
                 bind("g a", Command::BrowseUserPlaylists),
                 bind("j", Command::SelectNextOrScrollDown),
+                bind("g 1", Command::BrowseUserFollowedArtists),
             ],
             actions: vec![],
         }
@@ -107,35 +119,50 @@ mod tests {
 
     #[test]
     fn second_key_of_a_binding_extends_the_pending_sequence() {
-        assert_eq!(push_key(&pending("g"), key("g"), &keymap()), seq("g g"));
+        assert_eq!(
+            push_key(&pending("g"), key("g"), &keymap()).attempted,
+            seq("g g")
+        );
     }
 
     #[test]
     fn key_that_breaks_every_prefix_starts_a_new_sequence() {
-        assert_eq!(push_key(&pending("g"), key("j"), &keymap()), seq("j"));
+        assert_eq!(
+            push_key(&pending("g"), key("j"), &keymap()).attempted,
+            seq("j")
+        );
     }
 
     #[test]
     fn unbound_key_is_dispatched_alone() {
         assert_eq!(
-            push_key(&KeyInput::default(), key("x"), &keymap()),
+            push_key(&KeyInput::default(), key("x"), &keymap()).attempted,
             seq("x")
         );
     }
 
     /// Presses `k`; `handled` stands in for the dispatch result.
     fn press(input: &KeyInput, k: &str, handled: bool) -> KeyInput {
-        let attempted = push_key(input, key(k), &keymap());
-        after_dispatch(input, key(k), attempted, handled)
+        push_key(input, key(k), &keymap()).resolve(handled)
     }
 
     #[test]
-    fn digits_accumulate_into_a_count_prefix() {
+    fn digits_accumulate_into_a_count_carried_to_the_next_dispatch() {
         let input = press(&KeyInput::default(), "1", false);
         let input = press(&input, "2", false);
+        let pending = push_key(&input, key("j"), &keymap());
 
-        assert_eq!(input.count, Some(12));
-        assert_eq!(push_key(&input, key("j"), &keymap()), seq("j"));
+        assert_eq!(pending.attempted, seq("j"));
+        assert_eq!(pending.count, Some(12));
+    }
+
+    #[test]
+    fn digit_completing_a_binding_dispatches_it_instead_of_starting_a_count() {
+        assert_eq!(
+            push_key(&pending("g"), key("1"), &keymap()).attempted,
+            seq("g 1")
+        );
+        assert_eq!(press(&pending("g"), "1", true), KeyInput::default());
     }
 
     #[test]
@@ -161,14 +188,14 @@ mod tests {
     }
 
     #[test]
-    fn digit_while_a_sequence_is_pending_drops_the_sequence_and_starts_a_count() {
-        let input = press(&pending("g"), "1", false);
+    fn unbound_digit_while_a_sequence_is_pending_drops_the_sequence_and_starts_a_count() {
+        let input = press(&pending("g"), "2", false);
 
         assert_eq!(
             input,
             KeyInput {
-                sequence: KeySequence { keys: vec![] },
-                count: Some(1),
+                count: Some(2),
+                ..Default::default()
             }
         );
     }
@@ -176,8 +203,8 @@ mod tests {
     #[test]
     fn unhandled_non_digit_keeps_the_sequence_and_clears_the_count() {
         let input = KeyInput {
-            sequence: KeySequence { keys: vec![] },
             count: Some(3),
+            ..Default::default()
         };
 
         assert_eq!(press(&input, "g", false), pending("g"));

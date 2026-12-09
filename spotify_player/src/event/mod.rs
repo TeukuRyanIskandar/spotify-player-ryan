@@ -28,7 +28,7 @@ use clipboard::{execute_copy_command, get_clipboard_content};
 use ratatui::widgets::ListState;
 
 mod clipboard;
-// FORK: pure key-sequence/count-prefix resolution used by `handle_key_event`; fork-owned.
+// FORK: pure key-sequence/count-prefix resolution used by `handle_key_event`; fork-only seam, keep.
 mod key_resolver;
 mod page;
 mod popup;
@@ -128,24 +128,25 @@ fn handle_key_event(
     let mut ui = state.ui.lock();
 
     // FORK: sequence/count-prefix logic lives in `key_resolver` so it can be unit-tested;
-    // upstream inlines it here. Re-port upstream changes to that logic into `key_resolver`.
+    // upstream inlines it here. Fork-only seam, keep; re-port upstream changes to that logic
+    // into `key_resolver`.
     let keymap_config = &config::get_config().keymap_config;
     let prev_input = key_resolver::KeyInput {
         sequence: ui.input_key_sequence.clone(),
         count: ui.count_prefix,
     };
-    let key_sequence = key_resolver::push_key(&prev_input, key, keymap_config);
+    let pending = key_resolver::push_key(&prev_input, key, keymap_config);
+    let key_sequence = &pending.attempted;
 
     tracing::debug!(
         "Handling key event: {event:?}, current key sequence: {key_sequence:?}, count prefix: {:?}",
-        ui.count_prefix
+        pending.count
     );
-    let count = ui.count_prefix;
     let handled = {
         if ui.popup.is_none() {
-            page::handle_key_sequence_for_page(&key_sequence, client_pub, state, &mut ui)?
+            page::handle_key_sequence_for_page(key_sequence, client_pub, state, &mut ui)?
         } else {
-            popup::handle_key_sequence_for_popup(&key_sequence, client_pub, state, &mut ui)?
+            popup::handle_key_sequence_for_popup(key_sequence, client_pub, state, &mut ui)?
         }
     };
 
@@ -153,18 +154,18 @@ fn handle_key_event(
     let handled = if handled {
         true
     } else {
-        match keymap_config.find_command_or_action_from_key_sequence(&key_sequence) {
+        match keymap_config.find_command_or_action_from_key_sequence(key_sequence) {
             Some(CommandOrAction::Action(action, target)) => {
                 handle_global_action(action, target, client_pub, state, &mut ui)?
             }
             Some(CommandOrAction::Command(command)) => {
-                handle_global_command(command, client_pub, state, &mut ui, count)?
+                handle_global_command(command, client_pub, state, &mut ui, pending.count)?
             }
             None => false,
         }
     };
 
-    let next_input = key_resolver::after_dispatch(&prev_input, key, key_sequence, handled);
+    let next_input = pending.resolve(handled);
     ui.input_key_sequence = next_input.sequence;
     ui.count_prefix = next_input.count;
     Ok(())

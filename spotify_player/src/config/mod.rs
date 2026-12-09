@@ -1,5 +1,4 @@
-// FORK: `pub` so `event::key_resolver` can take `&KeymapConfig` and build one in tests.
-pub mod keymap;
+mod keymap;
 mod theme;
 
 const DEFAULT_CONFIG_FOLDER: &str = ".config/spotify-player";
@@ -20,7 +19,11 @@ use std::{
 };
 
 use anyhow::Context;
-use keymap::KeymapConfig;
+// FORK: re-exported so `event::key_resolver` can take `&KeymapConfig` and its tests can
+// build one; fork-only seam, keep.
+#[cfg(test)]
+pub use keymap::Keymap;
+pub use keymap::KeymapConfig;
 use theme::ThemeConfig;
 
 pub use theme::Theme;
