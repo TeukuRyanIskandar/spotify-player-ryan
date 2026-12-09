@@ -1625,8 +1625,10 @@ impl AppClient {
         }
 
         // FORK: upstream builds the cover URL and cache path inline and errors out ("missing
-        // image", or panics on a missing album id) before notifying, so cover-less items such
-        // as local files never notify. Keep unless upstream notifies without a cover.
+        // image") before notifying, so cover-less items such as local files never notify; it
+        // also unwraps `album.artists.first()` and the album id, panicking on artist-less or
+        // id-less albums. Keep unless upstream both notifies without a cover AND handles
+        // id-less or artist-less albums.
         let (url, path) = match new_playback::new_playback_cover(&curr_item, &configs.cache_folder)
         {
             new_playback::NewPlaybackCover::Cover { url, path } => (url, path),
@@ -1667,7 +1669,9 @@ impl AppClient {
         }
 
         // notify user about the playback's change if any
-        // FORK: upstream inlines the enable checks here; shared with the cover-less path above.
+        // FORK: upstream inlines the `enable_notify` / `notify_streaming_only` checks here and
+        // calls `notify_new_playback` directly; they moved to `notify_new_playback_if_enabled`
+        // so the cover-less path above shares them. Revert along with the cover-less path.
         #[cfg(feature = "notify")]
         self.notify_new_playback_if_enabled(&curr_item, Some(&path))?;
 
@@ -1712,7 +1716,9 @@ impl AppClient {
     /// Create a notification for a new playback
     fn notify_new_playback(
         playable: &rspotify::model::PlayableItem,
-        // FORK: upstream takes a `&Path`; `None` for cover-less items (see `new_playback`).
+        // FORK: upstream takes a `&Path` and always passes the cover path; `None` is for
+        // cover-less items (see `new_playback`). Revert along with the cover-less path in
+        // `handle_new_playback_event`.
         cover_img_path: Option<&std::path::Path>,
     ) -> Result<()> {
         let mut n = notify_rust::Notification::new();
@@ -1775,6 +1781,8 @@ impl AppClient {
             .body(&get_text_from_format_str(
                 &configs.app_config.notify_format.body,
             ));
+        // FORK: upstream checks `cover_img_path.exists()` on its `&Path`; the `Option` comes
+        // from the signature above. Revert with that signature.
         if let Some(cover_img_path) = cover_img_path.filter(|p| p.exists()) {
             n.icon(cover_img_path.to_str().context("valid cover_img_path")?);
         }

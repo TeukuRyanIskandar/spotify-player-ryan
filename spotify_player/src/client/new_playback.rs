@@ -39,6 +39,7 @@ pub(super) fn new_playback_cover<'a>(
             ) else {
                 return NewPlaybackCover::NoCover;
             };
+            // Upstream unwraps `artists.first()` here and panics on artist-less albums.
             let album_artist = track.album.artists.first().map_or("", |a| a.name.as_str());
             let filename = format!(
                 "{}-{}-cover-{}.jpg",
