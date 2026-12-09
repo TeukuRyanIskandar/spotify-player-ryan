@@ -1,0 +1,287 @@
+# Fork architecture plan
+
+Source: architecture review of `master` @ `dbc3a62` (2026-12-09).
+Policy: this fork is maintained independently. No upstream PRs. Upstream
+(`aome510/spotify-player`) is pulled occasionally for fixes.
+
+Each phase is one or more small branches (`refactor/...`, `fix/...`), merged into
+`master` only after the CI-equivalent checks in `AGENTS.md` pass:
+
+```sh
+cargo fmt --all
+cargo test   --no-default-features --features rodio-backend,media-control,image,notify,fzf
+cargo clippy --no-default-features --features rodio-backend,media-control,image,notify,fzf -- -D warnings
+cargo clippy --no-default-features -- -D warnings
+# add `daemon` to the feature list when touching streaming.rs
+```
+
+Work test-first (`tdd` skill) wherever a pure function is introduced.
+
+---
+
+## Phase 0: Fork hygiene (S, no code risk)
+
+Goal: make every later upstream pull cheaper.
+
+1. `git config rerere.enabled true` in the clone (records conflict resolutions).
+2. Add `// FORK:` markers to the existing fork edits in upstream-owned files:
+   - `src/client/spotify.rs`: fallback block (`is_gateway_error` .. `read_error_body`).
+   - `src/client/middleware.rs`: `rebuild_response` extraction.
+   - `src/streaming.rs:100–105, :176`: librespot-rev-dependent changes. Comment must say
+     "revert together with the `[patch.crates-io] librespot` entry in Cargo.toml".
+   - `Cargo.toml` `[patch.crates-io]` block (already documents revert conditions).
+3. Add `docs/fork/UPSTREAM_SYNC.md`: the pull procedure.
+   - `git fetch upstream && git merge upstream/master` (until Phase 5; then cherry-pick).
+   - `Cargo.lock` conflict: take upstream's, then
+     `cargo update -p librespot-core -p rspotify-model`, rerun checks.
+   - `git grep -n "FORK:"` lists every fork touch point to re-verify.
+4. Fix the known clippy failure at `src/state/queue.rs:596`
+   (`assert!(q.remaining_tracks().is_empty())` → whatever clippy suggests, likely
+   `assert_eq!(q.remaining_tracks(), &[])` or the `is_empty` lint allow). One-line,
+   test-only; acceptable conflict risk.
+
+Done when: `git grep FORK:` lists all fork deltas; all four check commands are green.
+
+---
+
+## Phase 1: Remove panic paths (R8) (S)
+
+Branch: `fix/watcher-null-ids`
+
+- `src/client/handlers.rs:76`: `track.id.clone().expect("null track_id")`.
+  Local files have `id: None` → panics the player-event watcher.
+  Change: `let Some(id) = track.id.clone() else { return Ok(()) };` (restructure the
+  match into a `let ... else`).
+- `src/client/handlers.rs:102`: `queue_item.id().expect("null track_id") != id`.
+  Change to `queue_item.id().is_none_or(|qid| qid != id)` (a queue item with no id
+  counts as "needs refresh").
+- `src/state/player.rs:40, :68, :71`: `playback_last_updated_time.unwrap()` and
+  `playback.progress.unwrap()`. Replace with `?`/`unwrap_or_default` so a
+  `playback` without timestamp degrades to zero elapsed instead of panicking.
+  (Phase 4 then makes that state unrepresentable.)
+
+Tests: unit test `handle_playback_change_event` is blocked on `State::new` (fixed in
+Phase 2), so for this phase add tests only for `PlayerState::playback_progress` /
+`current_playback` with `playback_last_updated_time = None`.
+
+---
+
+## Phase 2: Test seams (R11, R5, R6) (M)
+
+These unblock tests for `event/`, the player logic and the race fix.
+
+### 2a. `State::for_test` (R11) (S)
+
+Branch: `refactor/state-test-ctor`
+
+- `src/state/mod.rs`: add `#[cfg(test)] pub fn for_test(ui: UIState, player: PlayerState, data: AppData) -> Self`
+  that touches neither `config::get_config()` nor the filesystem.
+- `src/state/data.rs`: add `#[cfg(test)] AppData::empty()` (no cache folder).
+- Leave the 50 existing `get_config()` call sites alone. New pure functions take
+  `&KeymapConfig` / `&AppConfig` as parameters instead of reading the global.
+
+### 2b. Pure key-sequence resolution (R5) (S)
+
+Branch: `refactor/key-resolution`
+
+- New `src/event/key_resolver.rs`, FORK-owned:
+  ```rust
+  pub struct KeyInput { pub sequence: KeySequence, pub count: Option<usize> }
+  /// Extend the pending input with `key`: reset the sequence if no keymap prefix matches.
+  pub fn push_key(prev: &KeyInput, key: Key, keymap: &KeymapConfig) -> KeySequence;
+  /// Next pending input after a key was (or wasn't) handled.
+  pub fn after_dispatch(prev: &KeyInput, key: Key, attempted: KeySequence, handled: bool) -> KeyInput;
+  ```
+  `after_dispatch` holds the count-prefix arithmetic currently at `event/mod.rs:169–194`.
+- `src/event/mod.rs:121–196` becomes: lock ui → `push_key` → dispatch (unchanged) →
+  `after_dispatch` → write back. Mark with `// FORK:`.
+- Tests: prefix reset, multi-key sequences (`g g`), count prefix `1 2 j` = 12, leading
+  `0` ignored, count cleared after a handled command, digit inside a pending sequence.
+
+### 2c. Split player-request plan from execution (R6) (M)
+
+Branch: `refactor/player-request-plan`
+
+- New `src/client/player_plan.rs` (FORK-owned):
+  ```rust
+  pub enum PlayerApiCall { Next, Previous, Resume, Pause, Seek(i64), Repeat(RepeatState),
+                           Shuffle(bool), Volume(u8), Transfer{..}, Start{..}, None }
+  /// Pure: what to call and the optimistic metadata to show afterwards.
+  pub fn plan(req: PlayerRequest, current: Option<PlaybackMetadata>)
+      -> anyhow::Result<(Vec<PlayerApiCall>, Option<PlaybackMetadata>)>;
+  ```
+  `Vec` because `StartPlayback` issues start + shuffle.
+- `AppClient::handle_player_request` (`client/mod.rs:343–449`) becomes:
+  `let (calls, next) = plan(req, playback)?; for c in calls { self.execute(c).await?; } Ok(next)`.
+- Tests (pure, no network): repeat cycle Off→Track→Context→Off; mute stores volume and
+  unmute restores it; `Volume` clears mute; `Resume` when already playing issues no call;
+  `ResumePause` toggles; non-Transfer/Start request without playback errors.
+
+---
+
+## Phase 3: Serialize player requests (R3) (M)
+
+Branch: `fix/serialize-player-requests`. Depends on 2c.
+
+Problem: `start_client_handler` (`client/handlers.rs:29–42`) spawns a task per request.
+`ClientRequest::Player` (`client/mod.rs:493–497`) reads `buffered_playback`, awaits
+the API, writes it back. Two quick toggles both read the same value → lost update.
+The CLI path (`cli/client.rs:462–478`) duplicates this outside the channel.
+
+Change:
+1. In `start_client_handler`, route `ClientRequest::Player(_)` into a dedicated
+   `flume` channel consumed by one task that handles them **sequentially**; all other
+   requests keep spawning concurrently.
+2. Inside that task: read `buffered_playback` *at the start of each request* (after
+   the previous one finished), `plan`, execute, then write back.
+3. Don't clobber concurrent `is_playing` updates from `streaming.rs:275/284`: write back
+   only the fields the plan changed. Simplest: `plan` returns a
+   `PlaybackMetadataPatch` (Option per field) instead of a full snapshot; apply it
+   under the write lock. (Revisit `plan`'s signature from 2c accordingly; do this in 2c
+   if you decide up front.)
+4. CLI: `cli::start_socket` (`main.rs:134`) gains a `client_pub` param; when an app
+   instance exists, `handle_playback_request` sends `ClientRequest::Player(req)` rather
+   than spawning its own task. The no-state (one-shot CLI) path stays synchronous.
+5. Optional coalescing: drop queued `GetCurrentPlayback` duplicates (unbounded channel
+   piles them up). Only if profiling shows it matters.
+
+Tests: with `State::for_test` + a fake executor (trait `PlayerApi` with a recording
+impl, or wiremock), send `ResumePause` twice back-to-back and assert final
+`is_playing` = original and two API calls issued in order (pause, resume).
+
+Manual check: mash `space` / volume keys while playing on a remote device and on the
+integrated player; state in the playback bar must match the actual device.
+
+---
+
+## Phase 4: Isolate fallback policy (R1 + R2) (S–M)
+
+Branch: `refactor/fallback-policy-module`
+
+- Move from `src/client/spotify.rs:258–456` into new `src/client/fallback_policy.rs`:
+  `is_gateway_error`, `client_error_skips_fallback`, `ErrorBody`/`ErrorEnvelope`,
+  `PLAYER_ERROR_REASONS`, `read_error_body`, `log_fallback`.
+- Expose one pure fn:
+  `pub fn decide(method: &Method, url: &str, status: StatusCode, body: Option<&ErrorBody>) -> FallbackDecision`
+  with `enum FallbackDecision { Fallback, Return(Reason) }`, plus an async adapter
+  `pub async fn evaluate(method, url, ClientError) -> Result<(StatusCode, Option<ErrorBody>), ClientError>`.
+- Collapse the four `api_get/post/put/delete` arms (`spotify.rs:480–539`) into one
+  private helper:
+  ```rust
+  async fn route<F, Fut>(&self, method: Method, url: &str, call: F) -> ClientResult<String>
+  where F: Fn(&PkceWebApiClient) -> Fut, Fut: Future<Output = ClientResult<String>>;
+  ```
+  (Check `maybe_async` compatibility; if the macro gets in the way, a `macro_rules!`
+  helper is acceptable.)
+- Move the 21 wiremock tests: pure `decide` cases to `fallback_policy.rs`, routing
+  cases stay with `WebApiClient`.
+- Result: upstream's `WebApiClient` diff shrinks to the `route` helper + one module
+  import, both `// FORK:`-marked.
+
+---
+
+## Phase 5: Deeper refactors (R4, R7). Switch sync mode first.
+
+Before starting: record in `docs/fork/UPSTREAM_SYNC.md` that sync changes from
+`git merge upstream/master` to reviewing upstream commits and
+`git cherry-pick -x` only wanted fixes. Tag the switch point (`fork-diverge-1`).
+
+### 5a. `PlayerState` mutation interface (R4) (M)
+
+Branch: `refactor/player-state-api`
+
+- `src/state/player.rs`: make `playback`, `playback_last_updated_time`,
+  `buffered_playback` private. Store `playback` and its timestamp together:
+  `remote: Option<(CurrentPlaybackContext, Instant)>` so a playback without a
+  timestamp can't exist.
+- Methods:
+  - `set_remote_playback(Option<CurrentPlaybackContext>)`: client/mod.rs:1665–1685
+  - `apply_patch(PlaybackMetadataPatch)`: Phase 3 writer, cli
+  - `set_playing(bool)`: streaming.rs:275, 284
+  - `reset_optimistic()`: client/mod.rs:227
+  - Readers: `current_playback()`, `currently_playing()`, `playback_progress()`,
+    `optimistic()`.
+- Migrate writers one at a time. Compiler errors on the now-private fields are the checklist.
+- Tests: progress estimation with paused/playing, optimistic overlay precedence,
+  `set_playing` without a buffer is a no-op.
+
+### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
+
+Branch: `refactor/app-client-surface`
+
+1. Delete `impl Deref for AppClient` (`client/mod.rs:64–69`). Fix each compile error by
+   adding an explicit `AppClient` method (or using an existing one). Expect callers
+   in `cli/client.rs` (:490, :641, :681 and more) and `client/mod.rs` itself.
+2. Split `client/mod.rs` (2124 lines) into submodules of `impl AppClient` blocks:
+   - `client/playback.rs`: ~1010, 1638–1840 + `handle_player_request` executor
+   - `client/library.rs`: ~875–1000, 1291–1430
+   - `client/context.rs`: ~1440–1570
+   - `client/notify.rs`: ~1874–2000
+   - `mod.rs` keeps the struct, construction, session, `handle_request` dispatch.
+   Pure moves first (one commit), behaviour changes never in the same commit.
+3. Optional follow-up: a `trait SpotifyApi` for the explicit surface so
+   `handle_request` can be tested with a fake.
+
+---
+
+## Phase 6: Domain language (R10) + glossary + ADR (S)
+
+Branch: `docs/domain-model`. Use the `domain-modeling` skill.
+
+### Renames (each its own commit, compiler-driven)
+- `TracksId.kind` → `TracksId.title` (`state/model.rs:52`, `state/ui/page.rs:285`,
+  `client/mod.rs:609`, constructors in `state/constant.rs`, `event/mod.rs:480`).
+- `WebApiClient`: `fallback` field + `ncspot()` method → one name, `ncspot`
+  (`ncspot_client`). `primary` → `app_client`. Update log messages.
+- Defer renames of `Playback` / `PlaybackMetadata` until Phase 5a lands; then:
+  `state::Playback` → `PlaybackRequest`, `buffered_playback`/`PlaybackMetadata` →
+  `OptimisticPlayback`.
+- Optional: `TracksId.uri` stringly-typed kinds → `enum TracksCollection { Liked, Top, Recent, Radio(seed) }`.
+
+### `docs/fork/GLOSSARY.md`
+Terms: Remote Playback, Optimistic Playback, Playback Request, Playable
+(Track | Episode), Library Item, Context, Tracks Collection, Queue (Spotify's) vs
+Custom Queue (unused upstream WIP), App Client ID, ncspot Client ID, Integrated
+Player (librespot). Each: one-line definition, the type that implements it,
+names to avoid.
+
+### `docs/fork/adr/0001-ncspot-fallback-policy.md`
+Decision: fall back to the ncspot client ID only for (a) GET on 502/503/504, and
+(b) 4xx not caused by account/device-level player errors (`PLAYER_ERROR_REASONS`,
+"Player command failed", non-GET `me/player*`). 401, 429, scope and
+"not registered" errors still fall back. Context: new developer apps get 403/503
+on library endpoints. Consequences: mutations never retried on 5xx; player errors
+surface to the user instead of a misleading second failure.
+
+Then update `AGENTS.md` (fork section): "state is written by client, event, cli
+and streaming", link the glossary/ADR, and the `// FORK:` convention.
+
+---
+
+## R9: `CustomQueue` (decision, no work now)
+
+`state/queue.rs` (660 lines, tested, no callers) + `custom_queue` config (defaults
+`true`, does nothing). It's upstream WIP. **Keep it untouched** so upstream's wiring
+lands cleanly if it ever comes. Re-check at each sync. If upstream abandons it by the
+Phase 5 switch, delete module + config option in one commit.
+
+---
+
+## Order and dependencies
+
+```
+0 hygiene ─► 1 panics ─► 2a ─┬─► 2b
+                             └─► 2c ─► 3 race
+                   4 fallback module (independent, any time after 0)
+3 + 4 ─► [switch to cherry-pick] ─► 5a ─► 5b ─► 6 renames/glossary/ADR
+```
+
+| Phase | Items | Effort | Pull-conflict exposure |
+|---|---|---|---|
+| 0 | hygiene, clippy | S | none |
+| 1 | R8 | S | low |
+| 2 | R11, R5, R6 | M | low–medium (new files + thin call sites) |
+| 3 | R3 | M | medium (handlers.rs, cli/client.rs, main.rs) |
+| 4 | R1, R2 | S–M | lowers it |
+| 5 | R4, R7 | M–L | high: done after switching to cherry-pick |
+| 6 | R10, glossary, ADR | S | low (docs), medium (renames) |
