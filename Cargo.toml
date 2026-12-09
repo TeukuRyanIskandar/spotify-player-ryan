@@ -9,8 +9,9 @@ resolver = "2"
 # resolve it (context-resolve answers 400) and the Web API reports
 # 403 "Player command failed: Restriction violated". Revert to crates.io
 # releases once a librespot version containing #1870 is published.
-# librespot-core at this rev pins vergen =9.0.6 itself (librespot#1683), which fixes
-# aome510/spotify-player#914. Do not revert to crates.io librespot-core 0.8.0.
+# librespot-core at this rev also pins vergen =9.0.6 itself (librespot#1683), which
+# fixes aome510/spotify-player#914 (so spotify_player no longer pins vergen). When
+# reverting, use a release that also contains librespot#1683; 0.8.0 does not.
 librespot-audio = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
 librespot-connect = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
 librespot-core = { git = "https://github.com/stefanbd/librespot", rev = "afb2e6aa6ead6206089141b46e7b88134657e87d" }
