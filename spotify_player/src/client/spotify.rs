@@ -312,6 +312,14 @@ impl WebApiClient {
 
     /// Returns why a 4xx from the custom client must not be retried with ncspot, or
     /// `None` if the fallback may succeed. `url` is relative to the API base (e.g. `me/player/play`).
+    ///
+    /// Rules, in order:
+    /// 1. 401/429 fall back.
+    /// 2. Scope or dev-mode registration errors fall back, even with a player reason.
+    /// 3. `me/player` urls with a player reason or a "Player command failed" message skip
+    ///    ("player error").
+    /// 4. Non-GET `me/player` urls skip ("player command").
+    /// 5. Anything else falls back.
     fn client_error_skips_fallback(
         method: &Method,
         url: &str,
@@ -327,11 +335,6 @@ impl WebApiClient {
 
         let message = body.and_then(|b| b.message.as_deref()).unwrap_or_default();
         let reason = body.and_then(|b| b.reason.as_deref());
-        if reason.is_some_and(|reason| PLAYER_ERROR_REASONS.contains(&reason))
-            || message.starts_with("Player command failed")
-        {
-            return Some("player error");
-        }
 
         // Errors tied to the custom client ID's own scopes or dev-mode user allowlist
         // (Spotify says "the user may not be registered").
@@ -346,8 +349,17 @@ impl WebApiClient {
             return None;
         }
 
+        // Player reasons such as `UNKNOWN` are generic, so they only count on player endpoints.
+        let is_player_url = url.starts_with("me/player");
+        if is_player_url
+            && (reason.is_some_and(|reason| PLAYER_ERROR_REASONS.contains(&reason))
+                || message.starts_with("Player command failed"))
+        {
+            return Some("player error");
+        }
+
         // `GET me/player/...` includes library reads such as recently-played, which ncspot can serve.
-        if *method != Method::GET && url.starts_with("me/player") {
+        if *method != Method::GET && is_player_url {
             return Some("player command");
         }
 
@@ -389,8 +401,8 @@ struct ErrorBody {
     reason: Option<String>,
 }
 
-/// Spotify player error reasons: these concern the user's account or device, so another
-/// client ID cannot succeed. Other reasons (e.g. `QUOTA_EXCEEDED`) are client-specific.
+/// Spotify player error reasons: on `me/player` endpoints these concern the user's account or
+/// device, so another client ID cannot succeed. Other reasons (e.g. `QUOTA_EXCEEDED`) are client-specific.
 const PLAYER_ERROR_REASONS: &[&str] = &[
     "NO_PREV_TRACK",
     "NO_NEXT_TRACK",
@@ -1117,6 +1129,22 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn player_reason_on_non_player_endpoint_falls_back() {
+        let (client, _primary, _fallback) = fallback_pair(
+            "GET",
+            "me/top/tracks",
+            ResponseTemplate::new(403).set_body_json(player_error_body("Forbidden", "UNKNOWN")),
+            1,
+        )
+        .await;
+
+        assert_eq!(
+            send(&client, "GET", "me/top/tracks").await.unwrap(),
+            "fallback"
+        );
+    }
+
     #[test]
     fn client_error_skips_fallback_classification() {
         // (method, url, status, body, expected skip reason)
@@ -1144,6 +1172,10 @@ mod tests {
         );
         let not_registered_short =
             body(Some("User not registered in the Developer Dashboard"), None);
+        let not_registered_player_reason = body(
+            Some("User not registered in the Developer Dashboard"),
+            Some("PREMIUM_REQUIRED"),
+        );
         let quota = body(Some("Quota exceeded"), Some("QUOTA_EXCEEDED"));
         let forbidden = StatusCode::FORBIDDEN;
 
@@ -1158,6 +1190,20 @@ mod tests {
             (
                 Method::GET,
                 "me/top/tracks",
+                forbidden,
+                Some(&premium),
+                None,
+            ),
+            (
+                Method::GET,
+                "me/top/tracks",
+                forbidden,
+                Some(&restriction),
+                None,
+            ),
+            (
+                Method::GET,
+                "me/player/recently-played",
                 forbidden,
                 Some(&premium),
                 Some("player error"),
@@ -1196,6 +1242,13 @@ mod tests {
                 "me/player/play",
                 forbidden,
                 Some(&not_registered_short),
+                None,
+            ),
+            (
+                Method::PUT,
+                "me/player/play",
+                forbidden,
+                Some(&not_registered_player_reason),
                 None,
             ),
             (
