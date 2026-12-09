@@ -358,6 +358,73 @@ mod tests {
     }
 
     #[test]
+    fn spotify_track_after_ended_local_track_refreshes_playback_when_it_ends() {
+        let state = state_with(player_playing(track("local", None), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+        let mut play = |item, progress_secs| {
+            *state.player.write() = player_playing(item, progress_secs);
+            handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+            client_sub
+                .drain()
+                .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+                .count()
+        };
+
+        assert_eq!(play(track("local", None), 180), 1, "local track ended");
+        assert_eq!(play(track("track", Some(TRACK_ID)), 10), 0, "mid-play");
+        assert_eq!(
+            play(track("track", Some(TRACK_ID)), 180),
+            1,
+            "Spotify track ended"
+        );
+        assert_eq!(
+            play(track("track", Some(TRACK_ID)), 180),
+            0,
+            "already refreshed"
+        );
+    }
+
+    /// Pins the `else if !playback_ended` reset of `ended_playable_uri`: without it, an item
+    /// that ends, plays again (e.g. repeat-one) and ends again keeps its end key and its
+    /// second end is never refreshed.
+    #[test]
+    fn same_track_ending_again_after_playing_refreshes_playback_again() {
+        let state = state_with(player_playing(track("track", Some(TRACK_ID)), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+        let mut play = |progress_secs| {
+            *state.player.write() = player_playing(track("track", Some(TRACK_ID)), progress_secs);
+            handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+            client_sub
+                .drain()
+                .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+                .count()
+        };
+
+        assert_eq!(play(180), 1, "ended");
+        assert_eq!(play(90), 0, "playing again mid-way");
+        assert_eq!(play(180), 1, "ended again");
+    }
+
+    #[test]
+    fn spotify_track_ending_right_after_ended_local_track_refreshes_playback() {
+        let state = state_with(player_playing(track("local", None), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+        *state.player.write() = player_playing(track("track", Some(TRACK_ID)), 180);
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+
+        let refreshes = client_sub
+            .drain()
+            .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+            .count();
+        assert_eq!(refreshes, 2);
+    }
+
+    #[test]
     fn queue_head_without_id_triggers_queue_refresh() {
         let mut player = player_playing(track("track", Some(TRACK_ID)), 10);
         player.queue = Some(rspotify::model::CurrentUserQueue {

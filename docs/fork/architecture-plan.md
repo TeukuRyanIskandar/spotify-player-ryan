@@ -610,7 +610,28 @@ Phase 5 switch, delete module + config option in one commit.
 
 ## Backlog (found during execution)
 
-- Local files never get desktop notifications: `handle_new_playback_event`
-  (`client/mod.rs` ~1758) stops at "missing image" before notifying. Same upstream.
-- Add a test pinning local→Spotify track transition in
-  `handle_playback_change_event` (`ended_playable_uri` re-arms).
+- **Done:** Local files never got desktop notifications: `handle_new_playback_event`
+  (`client/mod.rs`) stopped at "missing image" (or "missing album id") before
+  notifying. Upstream stops at "missing image" too, and unwraps the album id and first
+  album artist past it. The cover URL and cache path now come from the fork-owned
+  `client/new_playback.rs` (`new_playback_cover`); a cover-less item is notified
+  without an icon. The notify enable checks moved into
+  `notify_new_playback_if_enabled` there, shared by both paths, and
+  `notify_new_playback` takes `Option<&Path>` (FORK-marked). Unit tests cover
+  `new_playback_cover` only (track with a cover, local track, track with a cover URL
+  but no album id, episode with and without a show image, unknown item); the notify
+  path itself is untested.
+- **Done:** Tests in `client/handlers.rs` pin end detection in
+  `handle_playback_change_event`: an ended local track sends `GetCurrentPlayback`
+  once; after it, a Spotify track's end still sends one, whether that track is first
+  seen mid-play or already ended; and the same track ending, playing mid-way and
+  ending again sends a second one (this pins the `ended_playable_uri` reset, and
+  fails without it). No bug found.
+- **Known edge cases (not fixed):**
+  - Local tracks have no id, so their end key is `local:{name}:{duration_ms}`.
+    Consecutive identical local tracks (same name and duration) share one end key: if
+    the second is first seen already ended, with no mid-play tick in between to reset
+    the key, its end sends no `GetCurrentPlayback`.
+  - A track with a cover image URL but no album id gets `NoCover` (the cache filename
+    needs the album id), so it is notified without an icon even though a cover
+    exists. Pinned by `track_with_cover_but_no_album_id_is_notified_without_a_cover`.

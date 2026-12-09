@@ -31,6 +31,9 @@ use rspotify::{http::Query, prelude::*};
 mod fallback_policy;
 mod handlers;
 mod middleware;
+// FORK: cover lookup and notify enable rules for a new playback, so cover-less items still
+// notify; fork-only seam, keep.
+mod new_playback;
 // FORK: pure player-request planning used by `player_queue`; fork-only seam, keep.
 mod player_plan;
 // FORK: runs player requests one at a time so concurrent requests don't lose updates;
@@ -1621,46 +1624,21 @@ impl AppClient {
             }
         }
 
-        let url = match curr_item {
-            rspotify::model::PlayableItem::Track(ref track) => {
-                crate::utils::get_track_album_image_url(track)
-                    .ok_or(anyhow::anyhow!("missing image"))?
+        // FORK: upstream builds the cover URL and cache path inline and errors out ("missing
+        // image") before notifying, so cover-less items such as local files never notify; it
+        // also unwraps `album.artists.first()` and the album id, panicking on artist-less or
+        // id-less albums. Keep unless upstream both notifies without a cover AND handles
+        // id-less or artist-less albums.
+        let (url, path) = match new_playback::new_playback_cover(&curr_item, &configs.cache_folder)
+        {
+            new_playback::NewPlaybackCover::Cover { url, path } => (url, path),
+            new_playback::NewPlaybackCover::NoCover => {
+                #[cfg(feature = "notify")]
+                self.notify_new_playback_if_enabled(&curr_item, None)?;
+                return Ok(());
             }
-            rspotify::model::PlayableItem::Episode(ref episode) => {
-                crate::utils::get_episode_show_image_url(episode)
-                    .ok_or(anyhow::anyhow!("missing image"))?
-            }
-            rspotify::model::PlayableItem::Unknown(_) => return Ok(()),
+            new_playback::NewPlaybackCover::Skip => return Ok(()),
         };
-
-        let filename = (match curr_item {
-            // FORK: upstream unwraps the album id and first album artist, panicking on local
-            // files; keep unless upstream handles id-less or artist-less albums.
-            rspotify::model::PlayableItem::Track(ref track) => {
-                let album_id = track.album.id.as_ref().context("missing album id")?;
-                let album_artist = track.album.artists.first().map_or("", |a| a.name.as_str());
-                format!(
-                    "{}-{}-cover-{}.jpg",
-                    track.album.name,
-                    album_artist,
-                    // first 6 characters of the album's id
-                    &album_id.id()[..6]
-                )
-            }
-            #[allow(deprecated)]
-            rspotify::model::PlayableItem::Episode(ref episode) => {
-                format!(
-                    "{}-{}-cover-{}.jpg",
-                    episode.show.name,
-                    episode.show.publisher,
-                    // first 6 characters of the show's id
-                    &episode.show.id.as_ref().id()[..6]
-                )
-            }
-            rspotify::model::PlayableItem::Unknown(_) => return Ok(()),
-        })
-        .replace('/', ""); // remove invalid characters from the file's name
-        let path = configs.cache_folder.join("image").join(filename);
 
         if configs.app_config.enable_cover_image_cache {
             self.retrieve_image(url, &path, true).await?;
@@ -1691,17 +1669,11 @@ impl AppClient {
         }
 
         // notify user about the playback's change if any
-        #[cfg(all(feature = "notify", feature = "streaming"))]
-        if configs.app_config.enable_notify
-            && (!configs.app_config.notify_streaming_only || self.stream_conn.lock().is_some())
-        {
-            Self::notify_new_playback(&curr_item, &path)?;
-        }
-
-        #[cfg(all(feature = "notify", not(feature = "streaming")))]
-        if configs.app_config.enable_notify {
-            Self::notify_new_playback(&curr_item, &path)?;
-        }
+        // FORK: upstream inlines the `enable_notify` / `notify_streaming_only` checks here and
+        // calls `notify_new_playback` directly; they moved to `notify_new_playback_if_enabled`
+        // so the cover-less path above shares them. Revert along with the cover-less path.
+        #[cfg(feature = "notify")]
+        self.notify_new_playback_if_enabled(&curr_item, Some(&path))?;
 
         Ok(())
     }
@@ -1744,7 +1716,10 @@ impl AppClient {
     /// Create a notification for a new playback
     fn notify_new_playback(
         playable: &rspotify::model::PlayableItem,
-        cover_img_path: &std::path::Path,
+        // FORK: upstream takes a `&Path` and always passes the cover path; `None` is for
+        // cover-less items (see `new_playback`). Revert along with the cover-less path in
+        // `handle_new_playback_event`.
+        cover_img_path: Option<&std::path::Path>,
     ) -> Result<()> {
         let mut n = notify_rust::Notification::new();
 
@@ -1806,7 +1781,9 @@ impl AppClient {
             .body(&get_text_from_format_str(
                 &configs.app_config.notify_format.body,
             ));
-        if cover_img_path.exists() {
+        // FORK: upstream checks `cover_img_path.exists()` on its `&Path`; the `Option` comes
+        // from the signature above. Revert with that signature.
+        if let Some(cover_img_path) = cover_img_path.filter(|p| p.exists()) {
             n.icon(cover_img_path.to_str().context("valid cover_img_path")?);
         }
         if configs.app_config.notify_timeout_in_secs > 0 {
