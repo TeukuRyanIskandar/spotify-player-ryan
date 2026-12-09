@@ -72,7 +72,7 @@ pub async fn run_player_queue<A: PlayerApi>(
         let span = tracing::info_span!("player_request", request = ?request);
         // A panic is caught here rather than by spawning a task per request, because each
         // request must finish before the next one plans against the buffer. No lock is held
-        // across an API call, so a panic cannot leave `buffered_playback` half-written.
+        // across an API call, so a panic cannot leave the optimistic snapshot half-written.
         let handled = AssertUnwindSafe(handle_player_request(api, state, request))
             .catch_unwind()
             .instrument(span)
@@ -106,20 +106,11 @@ async fn handle_player_request<A: PlayerApi>(
     state: &SharedState,
     request: PlayerRequest,
 ) -> Result<()> {
-    let playback = state.player.read().buffered_playback.clone();
+    let playback = state.player.read().optimistic().cloned();
     let update = execute_player_request(api, request, playback.as_ref()).await?;
-    let buffered_playback = &mut state.player.write().buffered_playback;
-    match update {
-        BufferUpdate::Clear => *buffered_playback = None,
-        // Applied to the buffer as it is *now*, so fields written concurrently (e.g.
-        // `is_playing` from the integrated player) survive. If the buffer was cleared
-        // mid-request, the patch is dropped rather than resurrecting the stale snapshot.
-        BufferUpdate::Patch(patch) => {
-            if let Some(playback) = buffered_playback.as_mut() {
-                patch.apply(playback);
-            }
-        }
-    }
+    // Applied to the snapshot as it is *now*, so fields written concurrently (e.g.
+    // `is_playing` from the integrated player) survive.
+    state.player.write().apply_buffer_update(update);
     Ok(())
 }
 
@@ -210,7 +201,7 @@ mod tests {
     }
 
     fn buffered(state: &SharedState) -> Option<PlaybackMetadata> {
-        state.player.read().buffered_playback.clone()
+        state.player.read().optimistic().cloned()
     }
 
     /// Queues `requests` back-to-back and runs the queue until it drains; returns how many
@@ -309,9 +300,7 @@ mod tests {
             let state = state.clone();
             // What `streaming.rs` does when the integrated player reports a pause.
             move |_| {
-                if let Some(playback) = state.player.write().buffered_playback.as_mut() {
-                    playback.is_playing = false;
-                }
+                state.player.write().set_playing(false);
             }
         });
 
@@ -352,7 +341,7 @@ mod tests {
         let api = RecordingApi::with_hook({
             let state = state.clone();
             // e.g. a reconnect resetting the buffer while the request is in flight.
-            move |_| state.player.write().buffered_playback = None
+            move |_| state.player.write().reset_optimistic()
         });
 
         let handled = run(&api, &state, vec![PlayerRequest::Shuffle]).await;
