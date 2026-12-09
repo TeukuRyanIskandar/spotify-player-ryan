@@ -34,15 +34,8 @@ impl PlayerState {
     pub fn current_playback(&self) -> Option<rspotify::model::CurrentPlaybackContext> {
         let mut playback = self.playback.clone()?;
 
-        // update the playback's progress based on the `playback_last_updated_time`
-        playback.progress = playback.progress.map(|d| {
-            d + if playback.is_playing {
-                chrono::Duration::from_std(self.playback_last_updated_time.unwrap().elapsed())
-                    .unwrap()
-            } else {
-                chrono::Duration::zero()
-            }
-        });
+        let elapsed = self.elapsed_since_playback_update(playback.is_playing);
+        playback.progress = playback.progress.map(|d| d + elapsed);
 
         // update the playback's metadata based on the `buffered_playback` metadata
         if let Some(ref p) = self.buffered_playback {
@@ -62,20 +55,17 @@ impl PlayerState {
     }
 
     pub fn playback_progress(&self) -> Option<chrono::Duration> {
-        match self.playback {
-            None => None,
-            Some(ref playback) => {
-                let progress = playback.progress.unwrap()
-                    + if playback.is_playing {
-                        chrono::Duration::from_std(
-                            self.playback_last_updated_time.unwrap().elapsed(),
-                        )
-                        .ok()?
-                    } else {
-                        chrono::Duration::zero()
-                    };
-                Some(progress)
+        let playback = self.playback.as_ref()?;
+        Some(playback.progress? + self.elapsed_since_playback_update(playback.is_playing))
+    }
+
+    /// Playback time elapsed since `playback` was last fetched; zero when paused or unknown.
+    fn elapsed_since_playback_update(&self, is_playing: bool) -> chrono::Duration {
+        match self.playback_last_updated_time {
+            Some(updated) if is_playing => {
+                chrono::Duration::from_std(updated.elapsed()).unwrap_or_default()
             }
+            _ => chrono::Duration::zero(),
         }
     }
 
@@ -112,5 +102,114 @@ impl PlayerState {
             },
             None => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::PlayerState;
+
+    const STORED_PROGRESS_SECS: i64 = 10;
+
+    fn playback(
+        is_playing: bool,
+        progress: Option<chrono::Duration>,
+    ) -> rspotify::model::CurrentPlaybackContext {
+        rspotify::model::CurrentPlaybackContext {
+            device: rspotify::model::Device {
+                id: Some("device".to_string()),
+                is_active: true,
+                is_private_session: false,
+                is_restricted: false,
+                name: "device".to_string(),
+                _type: rspotify::model::DeviceType::Computer,
+                volume_percent: Some(50),
+            },
+            repeat_state: rspotify::model::RepeatState::Off,
+            shuffle_state: false,
+            context: None,
+            timestamp: chrono::Utc::now(),
+            progress,
+            is_playing,
+            item: None,
+            currently_playing_type: rspotify::model::CurrentlyPlayingType::Track,
+            actions: rspotify::model::Actions::default(),
+        }
+    }
+
+    fn player(
+        is_playing: bool,
+        progress: Option<chrono::Duration>,
+        last_updated: Option<Instant>,
+    ) -> PlayerState {
+        PlayerState {
+            playback: Some(playback(is_playing, progress)),
+            playback_last_updated_time: last_updated,
+            ..PlayerState::default()
+        }
+    }
+
+    fn stored_progress() -> chrono::Duration {
+        chrono::Duration::seconds(STORED_PROGRESS_SECS)
+    }
+
+    fn two_seconds_ago() -> Option<Instant> {
+        Instant::now().checked_sub(Duration::from_secs(2))
+    }
+
+    #[test]
+    fn paused_playback_reports_stored_progress() {
+        let player = player(false, Some(stored_progress()), two_seconds_ago());
+
+        assert_eq!(player.playback_progress(), Some(stored_progress()));
+        assert_eq!(
+            player.current_playback().and_then(|p| p.progress),
+            Some(stored_progress())
+        );
+    }
+
+    #[test]
+    fn playing_playback_advances_progress_by_time_since_last_update() {
+        let player = player(true, Some(stored_progress()), two_seconds_ago());
+
+        let at_least = chrono::Duration::seconds(STORED_PROGRESS_SECS + 2);
+        let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 3);
+        let progress = player.playback_progress().expect("progress");
+        assert!(at_least <= progress && progress < at_most, "{progress}");
+        let progress = player
+            .current_playback()
+            .and_then(|p| p.progress)
+            .expect("progress");
+        assert!(at_least <= progress && progress < at_most, "{progress}");
+    }
+
+    #[test]
+    fn playing_playback_without_update_time_reports_stored_progress() {
+        let player = player(true, Some(stored_progress()), None);
+
+        assert_eq!(player.playback_progress(), Some(stored_progress()));
+        assert_eq!(
+            player.current_playback().and_then(|p| p.progress),
+            Some(stored_progress())
+        );
+    }
+
+    #[test]
+    fn playback_without_progress_reports_no_progress() {
+        let player = player(true, None, two_seconds_ago());
+
+        assert_eq!(player.playback_progress(), None);
+        let playback = player.current_playback().expect("playback");
+        assert_eq!(playback.progress, None);
+    }
+
+    #[test]
+    fn no_playback_reports_no_progress() {
+        let player = PlayerState::default();
+
+        assert_eq!(player.playback_progress(), None);
+        assert!(player.current_playback().is_none());
     }
 }
