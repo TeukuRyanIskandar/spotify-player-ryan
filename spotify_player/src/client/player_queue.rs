@@ -1,9 +1,10 @@
 //! FORK-owned: handles `PlayerRequest`s one at a time so each request plans against the
 //! buffered playback left by the previous one instead of racing it.
 
-use std::future::Future;
+use std::{any::Any, future::Future, panic::AssertUnwindSafe};
 
 use anyhow::Result;
+use futures::FutureExt as _;
 use rspotify::prelude::OAuthClient as _;
 use tracing::Instrument;
 
@@ -59,7 +60,7 @@ pub async fn execute_player_request<A: PlayerApi>(
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after
-/// each request that succeeds. Failures are logged and the queue moves on.
+/// each request that succeeds. Failures and panics are logged and the queue moves on.
 pub async fn run_player_queue<A: PlayerApi>(
     api: &A,
     state: &SharedState,
@@ -68,13 +69,30 @@ pub async fn run_player_queue<A: PlayerApi>(
 ) {
     while let Ok(request) = requests.recv_async().await {
         let span = tracing::info_span!("player_request", request = ?request);
-        match handle_player_request(api, state, request)
+        // A panic is caught here rather than by spawning a task per request, because each
+        // request must finish before the next one plans against the buffer. No lock is held
+        // across an API call, so a panic cannot leave `buffered_playback` half-written.
+        let handled = AssertUnwindSafe(handle_player_request(api, state, request))
+            .catch_unwind()
             .instrument(span)
-            .await
-        {
-            Ok(()) => on_handled(),
-            Err(err) => tracing::error!("Failed to handle player request: {err:#}"),
+            .await;
+        match handled {
+            Ok(Ok(())) => on_handled(),
+            Ok(Err(err)) => tracing::error!("Failed to handle player request: {err:#}"),
+            Err(panic) => {
+                tracing::error!("Player request panicked: {}", panic_message(panic.as_ref()));
+            }
         }
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    if let Some(message) = panic.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = panic.downcast_ref::<String>() {
+        message
+    } else {
+        "unknown panic payload"
     }
 }
 
@@ -320,6 +338,30 @@ mod tests {
 
         assert_eq!(handled, 1);
         assert_eq!(buffered(&state), None);
+    }
+
+    #[tokio::test]
+    async fn panicking_request_does_not_stop_the_queue() {
+        let state = state_with(Some(playing()));
+        let api = RecordingApi::with_hook(|call| {
+            if matches!(call, PlayerApiCall::Next) {
+                panic!("simulated panic in a player API call");
+            }
+        });
+
+        let handled = run(
+            &api,
+            &state,
+            vec![PlayerRequest::NextTrack, PlayerRequest::Shuffle],
+        )
+        .await;
+
+        assert_eq!(handled, 1);
+        assert!(matches!(
+            &api.calls()[..],
+            [(PlayerApiCall::Shuffle(true), _)]
+        ));
+        assert!(buffered(&state).unwrap().shuffle_state);
     }
 
     #[tokio::test]
