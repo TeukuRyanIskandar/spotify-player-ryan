@@ -70,20 +70,26 @@ fn handle_playback_change_event(
     let Some(playback) = player.buffered_playback.as_ref() else {
         return Ok(());
     };
-    let (id, duration) = match player.currently_playing() {
+    // `id` is `None` for local files: they have no Spotify id, so they get a
+    // synthetic end-detection key and skip the queue-head check below.
+    // FORK: upstream unwraps the track id and panics on local files; keep unless upstream
+    // handles id-less tracks.
+    let (id, playable_uri, duration) = match player.currently_playing() {
         Some(rspotify::model::PlayableItem::Track(track)) => {
-            // Local files have no Spotify id, so there is nothing to track.
-            let Some(id) = track.id.clone() else {
-                return Ok(());
-            };
-            (PlayableId::Track(id), track.duration)
+            let id = track.id.clone().map(PlayableId::Track);
+            let uri = id.as_ref().map_or_else(
+                || format!("local:{}:{}", track.name, track.duration.num_milliseconds()),
+                PlayableId::uri,
+            );
+            (id, uri, track.duration)
         }
         Some(rspotify::model::PlayableItem::Episode(episode)) => {
-            (PlayableId::Episode(episode.id.clone()), episode.duration)
+            let id = PlayableId::Episode(episode.id.clone());
+            let uri = id.uri();
+            (Some(id), uri, episode.duration)
         }
         _ => return Ok(()),
     };
-    let playable_uri = id.uri();
 
     let playback_ended = player
         .playback_progress()
@@ -95,6 +101,13 @@ fn handle_playback_change_event(
         handler_state.ended_playable_uri = None;
     }
 
+    // A local track can't be matched against the queue head, so don't refresh the queue for it.
+    let Some(id) = id else {
+        return Ok(());
+    };
+
+    // FORK: upstream unwraps the queue head's id and panics on local files; keep unless
+    // upstream handles id-less queue items.
     let queue_needs_refresh = player.queue.as_ref().is_none_or(|queue| {
         queue
             .currently_playing
@@ -345,12 +358,32 @@ mod tests {
     }
 
     #[test]
-    fn playing_local_track_sends_no_requests() {
+    fn local_track_mid_play_sends_no_requests() {
         let state = state_with(player_playing(track(None)));
         let (client_pub, client_sub) = flume::unbounded();
 
         handle_playback_change_event(&state, &client_pub, &mut handler_state()).expect("handled");
 
+        assert!(client_sub.is_empty());
+    }
+
+    #[test]
+    fn ended_local_track_refreshes_playback_once() {
+        let mut player = player_playing(track(None));
+        if let Some(playback) = player.playback.as_mut() {
+            playback.progress = Some(chrono::Duration::seconds(180));
+        }
+        let state = state_with(player);
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+
+        assert!(matches!(
+            client_sub.try_recv(),
+            Ok(ClientRequest::GetCurrentPlayback)
+        ));
         assert!(client_sub.is_empty());
     }
 
