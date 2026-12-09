@@ -238,7 +238,7 @@ impl AppClient {
                                     );
                                 }
                             }
-                            // upon new connection, reset the buffered playback
+                            // upon new connection, reset the optimistic playback
                             // FORK: via `PlayerState::reset_optimistic`; keep while the
                             // snapshot is private.
                             state.player.write().reset_optimistic();
@@ -1557,14 +1557,14 @@ impl AppClient {
     pub async fn retrieve_current_playback(
         &self,
         state: &SharedState,
-        reset_buffered_playback: bool,
+        resync_optimistic: bool,
     ) -> Result<()> {
         let playback = self.current_playback2().await?;
         // FORK: `PlayerState` reconciles its optimistic snapshot (upstream did it inline
         // here); keep while `PlayerState` owns that logic.
         let update = {
             let mut player = state.player.write();
-            if reset_buffered_playback {
+            if resync_optimistic {
                 player.resync_remote_playback(playback)
             } else {
                 player.refresh_remote_playback(playback)
