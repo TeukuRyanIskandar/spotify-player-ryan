@@ -59,17 +59,18 @@ pub async fn execute_player_request<A: PlayerApi>(
     Ok(plan.optimistic)
 }
 
-/// Handles `requests` sequentially until the channel closes, calling `on_handled` after
-/// every request, whether it succeeds, fails or panics. Failures and panics are logged and
-/// the queue moves on.
+/// Handles `requests` sequentially until the channel closes, calling `on_handled` with
+/// every request after it is handled, whether it succeeds, fails or panics. Failures and
+/// panics are logged and the queue moves on.
 pub async fn run_player_queue<A: PlayerApi>(
     api: &A,
     state: &SharedState,
     requests: &flume::Receiver<PlayerRequest>,
-    on_handled: impl Fn(),
+    on_handled: impl Fn(&PlayerRequest),
 ) {
     while let Ok(request) = requests.recv_async().await {
         let span = tracing::info_span!("player_request", request = ?request);
+        let handled_request = request.clone();
         // A panic is caught here rather than by spawning a task per request, because each
         // request must finish before the next one plans against the optimistic playback. No
         // lock is held across an API call, so a panic cannot leave the optimistic playback
@@ -88,7 +89,7 @@ pub async fn run_player_queue<A: PlayerApi>(
         // Refresh after success, failure and panic alike: a failure or panic may come after
         // an earlier API call took effect, and refreshing after a planning failure (e.g. no
         // device) also lets a device be rediscovered after a transfer.
-        on_handled();
+        on_handled(&handled_request);
     }
 }
 
@@ -213,7 +214,7 @@ mod tests {
         }
         drop(tx);
         let handled = std::cell::Cell::new(0);
-        run_player_queue(api, state, &rx, || handled.set(handled.get() + 1)).await;
+        run_player_queue(api, state, &rx, |_| handled.set(handled.get() + 1)).await;
         handled.get()
     }
 
@@ -375,17 +376,42 @@ mod tests {
         assert!(optimistic(&state).unwrap().shuffle_state);
     }
 
+    const TARGET_ID: &str = "1111111111111111111111";
+
+    fn skip_forward(skips: usize) -> PlayerRequest {
+        PlayerRequest::SkipForward {
+            skips,
+            target: crate::state::TrackId::from_id(TARGET_ID).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_jump_is_still_handed_on_with_its_target() {
+        let state = state_with(Some(playing_remote()));
+        let (tx, rx) = flume::unbounded();
+        tx.send(skip_forward(5)).unwrap();
+        drop(tx);
+        let targets = Mutex::new(vec![]);
+
+        run_player_queue(&FailsSecondCallApi::default(), &state, &rx, |request| {
+            if let PlayerRequest::SkipForward { target, .. } = request {
+                targets
+                    .lock()
+                    .unwrap()
+                    .push(rspotify::prelude::Id::id(target).to_string());
+            }
+        })
+        .await;
+
+        assert_eq!(targets.into_inner().unwrap(), vec![TARGET_ID]);
+    }
+
     #[tokio::test]
     async fn skip_forward_skips_in_order_before_the_next_request() {
         let state = state_with(Some(playing_remote()));
         let api = RecordingApi::default();
 
-        let handled = run(
-            &api,
-            &state,
-            vec![PlayerRequest::SkipForward(3), PlayerRequest::Shuffle],
-        )
-        .await;
+        let handled = run(&api, &state, vec![skip_forward(3), PlayerRequest::Shuffle]).await;
 
         assert_eq!(handled, 2);
         let calls = api.calls();
@@ -409,7 +435,7 @@ mod tests {
         // e.g. a skip rate-limited (429) on both client IDs.
         let api = FailsSecondCallApi::default();
 
-        let handled = run(&api, &state, vec![PlayerRequest::SkipForward(5)]).await;
+        let handled = run(&api, &state, vec![skip_forward(5)]).await;
 
         assert_eq!(handled, 1);
         assert!(matches!(

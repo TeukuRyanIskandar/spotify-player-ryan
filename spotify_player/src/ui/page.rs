@@ -309,8 +309,9 @@ pub fn render_context_page(
     rect: Rect,
 ) {
     // FORK: upstream renders "Cannot determine the current page's context" without an id;
-    // here the page shows the Queue instead. Keep while `client::queue_jump` exists.
-    if matches!(ui.current_page(), PageState::Context { id: None, .. }) {
+    // the current-playing page without a Context shows the Queue instead. Keep while
+    // `client::queue_jump` exists.
+    if crate::client::queue_jump::shows_queue(ui.current_page(), &state.player.read()) {
         render_queue_fallback_page(is_active, frame, state, ui, rect);
         return;
     }
@@ -456,8 +457,10 @@ fn render_queue_fallback_page(
         rect,
     );
     let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
+    // Hidden items (Episodes, local files) count as nothing to show. A search hiding every
+    // row keeps the empty table, as on other track tables.
     if tracks.is_empty() {
-        frame.render_widget(Paragraph::new("Queue is empty"), rect);
+        frame.render_widget(Paragraph::new("No queued songs to show"), rect);
         return;
     }
     let data = state.data.read();

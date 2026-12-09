@@ -6,9 +6,13 @@ use crate::state::{
 /// A request that modifies the player's playback
 pub enum PlayerRequest {
     NextTrack,
-    // FORK: skips forward this many songs, for a queue jump (`client::queue_jump`). Upstream
-    // has no such request. Keep while `client::queue_jump` exists.
-    SkipForward(usize),
+    // FORK: skips forward `skips` songs so `target` plays, for a queue jump
+    // (`client::queue_jump`). Upstream has no such request. Keep while `client::queue_jump`
+    // exists.
+    SkipForward {
+        skips: usize,
+        target: TrackId<'static>,
+    },
     PreviousTrack,
     Resume,
     Pause,
@@ -19,7 +23,9 @@ pub enum PlayerRequest {
     Volume(u8),
     // FORK: relative volume, resolved against the optimistic volume when the queue plans it, so
     // repeated presses within one round trip accumulate. Keep while `player_queue` exists.
-    VolumeChange { offset: i32 },
+    VolumeChange {
+        offset: i32,
+    },
     ToggleMute,
     TransferPlayback(String, bool),
     StartPlayback(Playback, Option<bool>),

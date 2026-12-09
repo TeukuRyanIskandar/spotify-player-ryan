@@ -71,7 +71,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
     let mut patch = PlaybackMetadataPatch::default();
     let calls = match request {
         PlayerRequest::NextTrack => vec![PlayerApiCall::Next],
-        PlayerRequest::SkipForward(count) => vec![PlayerApiCall::Next; count],
+        PlayerRequest::SkipForward { skips, .. } => vec![PlayerApiCall::Next; skips],
         PlayerRequest::PreviousTrack => vec![PlayerApiCall::Previous],
         PlayerRequest::SeekTrack(position) => vec![PlayerApiCall::Seek(position)],
         // The guarded no-op arms must precede the combined arm below, which would otherwise
@@ -191,9 +191,16 @@ mod tests {
         }
     }
 
+    fn skip_forward(skips: usize) -> PlayerRequest {
+        PlayerRequest::SkipForward {
+            skips,
+            target: crate::state::TrackId::from_id("1111111111111111111111").unwrap(),
+        }
+    }
+
     #[test]
     fn skip_forward_plans_one_next_per_skip_on_the_current_device() {
-        let plan = plan(PlayerRequest::SkipForward(3), Some(&playing())).unwrap();
+        let plan = plan(skip_forward(3), Some(&playing())).unwrap();
 
         assert!(matches!(
             plan.calls[..],
@@ -210,7 +217,7 @@ mod tests {
 
     #[test]
     fn skip_forward_needs_a_playback() {
-        let err = plan(PlayerRequest::SkipForward(2), None).unwrap_err();
+        let err = plan(skip_forward(2), None).unwrap_err();
         assert_eq!(format!("{err:#}"), "no playback found");
     }
 

@@ -81,9 +81,11 @@ _Avoid_: custom queue, up next
 **Queue Jump**:
 Playing a song further down the Queue by skipping forward until it plays, so the Queue
 items after it are kept. Hidden items before it (Episodes, local files) count as skips.
-Over the Web API a Queue Jump is at most 20 skips; a longer one is refused.
-Code name: `client::queue_jump` (`web_api_skips`, `MAX_WEB_API_SKIPS`), sent as
-`PlayerRequest::SkipForward`.
+Over the Web API a Queue Jump is at most 20 skips; a longer one is refused. A Queue fetched
+for another song than the one playing is out of date: the jump is not sent and the Queue is
+re-fetched instead.
+Code name: `client::queue_jump` (`plan_jump`, `web_api_skips`, `MAX_WEB_API_SKIPS`), sent as
+`PlayerRequest::SkipForward { skips, target }`.
 _Avoid_: play from queue, queue play
 
 **Custom Queue**:

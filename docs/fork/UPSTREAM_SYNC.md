@@ -95,8 +95,12 @@ in `client/mod.rs`, the initial table state in `event/mod.rs`
 (`Command::CurrentlyPlayingContextPage`), the table state reset in
 `client/handlers.rs` (`handle_page_change_event`), the render branch and
 `render_queue_fallback_page` in `ui/page.rs`, and the command and action branches plus
-`handle_command_for_queue_fallback` in `event/window.rs`, whose `ChooseSelected` sends a
-Queue Jump as the `PlayerRequest::SkipForward` variant in `client/request.rs`.
+`handle_command_for_queue_fallback` and the fork-added `tests` module in
+`event/window.rs`. All three branches ask `queue_jump::shows_queue`, so other pages without
+an id keep upstream's behaviour. `ChooseSelected` sends a Queue Jump as the
+`PlayerRequest::SkipForward { skips, target }` variant in `client/request.rs`, and the
+`run_player_queue` closure in `client/handlers.rs` (`start_client_handler`) passes a
+jump's `target` to `queue_jump::check_landing`.
 `README.md` describes `g space` and Enter-to-jump accordingly. Upstream's `CustomQueue` / `custom-queue-plans` work may take over queueing:
 on each sync, check whether it does, and if so revisit this fallback rather than keep both.
 

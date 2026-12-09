@@ -16,9 +16,10 @@ pub fn handle_action_for_focused_context_page(
     ui: &mut UIStateGuard,
     state: &SharedState,
 ) -> Result<bool> {
-    // FORK: upstream ignores actions without a Context id; here they act on the Queue
-    // fallback's rows. Keep while `client::queue_jump` exists.
-    if matches!(ui.current_page(), PageState::Context { id: None, .. }) {
+    // FORK: upstream ignores actions without a Context id; on the current-playing page
+    // without a Context they act on the Queue fallback's rows. Keep while
+    // `client::queue_jump` exists.
+    if crate::client::queue_jump::shows_queue(ui.current_page(), &state.player.read()) {
         let tracks = crate::client::queue_jump::queue_tracks(state.player.read().queue.as_ref());
         let data = state.data.read();
         return handle_action_for_selected_item(
@@ -125,11 +126,14 @@ pub fn handle_command_for_focused_context_window(
     ui: &mut UIStateGuard,
     state: &SharedState,
 ) -> Result<bool> {
+    // FORK: upstream has no Queue fallback; on the current-playing page without a Context
+    // its rows take the command. Keep while `client::queue_jump` exists.
+    if crate::client::queue_jump::shows_queue(ui.current_page(), &state.player.read()) {
+        return handle_command_for_queue_fallback(command, client_pub, ui, state);
+    }
     let context_id = match ui.current_page() {
         PageState::Context { id, .. } => match id {
-            // FORK: upstream returns `Ok(false)`; here the Queue fallback's rows take the
-            // command. Keep while `client::queue_jump` exists.
-            None => return handle_command_for_queue_fallback(command, client_pub, ui, state),
+            None => return Ok(false),
             Some(id) => id,
         },
         _ => anyhow::bail!("expect a context page"),
@@ -246,16 +250,30 @@ fn handle_command_for_queue_fallback(
         return Ok(true);
     }
     if command == Command::ChooseSelected {
-        let rows = queue_jump::queue_rows(state.player.read().queue.as_ref());
-        let selected = ui.current_page_mut().selected().unwrap_or_default();
-        if let Some(row) = ui.search_filtered_items(&rows).get(selected) {
-            match queue_jump::web_api_skips(row) {
-                Ok(skips) => {
-                    client_pub.send(ClientRequest::Player(PlayerRequest::SkipForward(skips)))?;
-                }
-                // There is no in-app message area, so the refusal goes to the log.
-                Err(err) => tracing::warn!("{err:#}"),
+        let plan = {
+            let player = state.player.read();
+            let Some(queue) = player.queue.as_ref() else {
+                return Ok(false);
+            };
+            let rows = queue_jump::queue_rows(Some(queue));
+            let Some(selected) = ui.current_page_mut().selected() else {
+                return Ok(false);
+            };
+            let Some(row) = ui.search_filtered_items(&rows).get(selected).copied() else {
+                return Ok(false);
+            };
+            queue_jump::plan_jump(queue, player.currently_playing(), row)
+        };
+        match plan {
+            queue_jump::JumpPlan::Jump(request) => {
+                client_pub.send(ClientRequest::Player(request))?;
             }
+            queue_jump::JumpPlan::StaleQueue => {
+                tracing::warn!("Queue jump not sent: the queue was out of date, refreshing it");
+                client_pub.send(ClientRequest::GetCurrentUserQueue)?;
+            }
+            // There is no in-app message area, so the refusal goes to the log.
+            queue_jump::JumpPlan::Refused(err) => tracing::warn!("{err:#}"),
         }
         return Ok(true);
     }
@@ -750,4 +768,144 @@ fn handle_command_for_episode_table_window(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+// FORK: fork-added tests of the Queue fallback branches above; keep while
+// `client::queue_jump` exists.
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::state::{
+        test_support::{playback_context, track},
+        AlbumId, AppData, ContextPageUIState, PlayerState, State, UIState,
+    };
+
+    const NOW_ID: &str = "0000000000000000000000";
+    const A_ID: &str = "1111111111111111111111";
+
+    fn state_with(player: PlayerState, page: PageState) -> SharedState {
+        let mut ui = UIState::default();
+        ui.new_page(page);
+        Arc::new(State::for_test(ui, player, AppData::empty()))
+    }
+
+    fn queue_fallback_page() -> PageState {
+        PageState::Context {
+            id: None,
+            context_page_type: ContextPageType::CurrentPlaying,
+            state: Some(ContextPageUIState::new_tracks()),
+        }
+    }
+
+    /// Playing `playing`, with a Queue fetched while `queued_now` played and `a` up next.
+    fn player(playing: &str, queued_now: &str) -> PlayerState {
+        let mut player = PlayerState::default();
+        player.resync_remote_playback(Some(playback_context(
+            true,
+            None,
+            Some(track("playing", Some(playing))),
+        )));
+        player.queue = Some(rspotify::model::CurrentUserQueue {
+            currently_playing: Some(track("queued now", Some(queued_now))),
+            queue: vec![track("a", Some(A_ID))],
+        });
+        player
+    }
+
+    fn handle(state: &SharedState, command: Command) -> (bool, Vec<ClientRequest>) {
+        let (client_pub, client_sub) = flume::unbounded();
+        let handled = handle_command_for_focused_context_window(
+            command,
+            &client_pub,
+            &mut state.ui.lock(),
+            state,
+        )
+        .expect("handled");
+        (handled, client_sub.drain().collect())
+    }
+
+    #[test]
+    fn browse_page_waiting_for_its_id_ignores_commands_without_panicking() {
+        let album = ContextId::Album(AlbumId::from_id(A_ID).unwrap());
+        let state = state_with(
+            player(NOW_ID, NOW_ID),
+            PageState::Context {
+                id: None,
+                context_page_type: ContextPageType::Browsing(album),
+                state: None,
+            },
+        );
+
+        for command in [
+            Command::ChooseSelected,
+            Command::JumpToHighlightTrackInContext,
+        ] {
+            let (handled, sent) = handle(&state, command);
+            assert!(!handled);
+            assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn choosing_a_queue_row_sends_a_queue_jump() {
+        let state = state_with(player(NOW_ID, NOW_ID), queue_fallback_page());
+        state.ui.lock().current_page_mut().select(0);
+
+        let (handled, sent) = handle(&state, Command::ChooseSelected);
+
+        assert!(handled);
+        assert!(
+            matches!(
+                &sent[..],
+                [ClientRequest::Player(PlayerRequest::SkipForward {
+                    skips: 1,
+                    ..
+                })]
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn choosing_a_row_of_an_out_of_date_queue_refreshes_it_instead() {
+        let state = state_with(player(NOW_ID, A_ID), queue_fallback_page());
+        state.ui.lock().current_page_mut().select(0);
+
+        let (handled, sent) = handle(&state, Command::ChooseSelected);
+
+        assert!(handled);
+        assert!(
+            matches!(&sent[..], [ClientRequest::GetCurrentUserQueue]),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn choosing_without_a_selected_row_is_not_handled() {
+        let state = state_with(player(NOW_ID, NOW_ID), queue_fallback_page());
+
+        let (handled, sent) = handle(&state, Command::ChooseSelected);
+        assert!(!handled);
+        assert!(sent.is_empty());
+
+        state.ui.lock().current_page_mut().select(1);
+        let (handled, sent) = handle(&state, Command::ChooseSelected);
+        assert!(!handled);
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn choosing_on_an_unloaded_queue_is_not_handled() {
+        let mut player = player(NOW_ID, NOW_ID);
+        player.queue = None;
+        let state = state_with(player, queue_fallback_page());
+        state.ui.lock().current_page_mut().select(0);
+
+        let (handled, sent) = handle(&state, Command::ChooseSelected);
+
+        assert!(!handled);
+        assert!(sent.is_empty());
+    }
 }
