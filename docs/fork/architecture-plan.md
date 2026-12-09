@@ -157,9 +157,9 @@ Change:
    under the write lock, `Clear` sets `buffered_playback = None` and `Patch(p)` runs
    `p.apply` on the current `buffered_playback` (if any). `handle_player_request`
    should then return the `BufferUpdate` instead of an `Option<PlaybackMetadata>`.
-   **Decision:** if `buffered_playback` became `None` while the request was in flight
-   (e.g. a reconnect reset it), the patch is dropped. `master` wrote back the patched
-   snapshot it read at the start, resurrecting a buffer another task had cleared.
+   As the "(if any)" implies, if `buffered_playback` became `None` while the request was
+   in flight (e.g. a reconnect reset it), the patch is dropped. `master` wrote back the
+   patched snapshot it read at the start, resurrecting a buffer another task had cleared.
 4. CLI: `cli::start_socket` (`main.rs:134`) gains a `client_pub` param; when an app
    instance exists, `handle_playback_request` sends `ClientRequest::Player(req)` rather
    than spawning its own task. The no-state (one-shot CLI) path stays synchronous.
@@ -182,6 +182,22 @@ pub async fn run_player_queue<A: PlayerApi>(api: &A, state: &SharedState,
 `AppClient::handle_player_request` and `execute_player_call` are gone; the channel is
 created inside `start_client_handler`, and `handle_request`'s `Player` arm now errors
 (it is unreachable while the routing exists).
+
+Also landed on this branch:
+- Relative volume: `PlayerRequest::VolumeChange { offset: i32 }`. Volume keys, mouse
+  scroll and CLI `volume --offset` send it, and `plan` resolves it against the buffered
+  volume at plan time, clamped to 0..=100, with the same patch as `Volume`. Repeated
+  presses within one round trip now add up. An unknown buffered volume plans a no-op.
+  CLI absolute `volume` still sends `Volume`.
+- Panic isolation: `run_player_queue` catches a panic from one request (`catch_unwind`
+  in place, not a spawned task, so order is kept), logs it and goes on.
+
+Accepted behaviour change: a request sent while a `StartPlayback`/`TransferPlayback` is
+in flight (e.g. `Next` or `PlayPause` pressed right after picking a track or device)
+now waits for it. Those requests clear the buffer, so the waiting request fails with
+"no playback found" until the next refresh refills it. Before, it acted at once on the
+old device, which is less correct. Volume keys and scroll without a playback now log
+that error too, where before they did nothing.
 
 Tests: with `State::for_test` + a fake executor (trait `PlayerApi` with a recording
 impl, or wiremock), send `ResumePause` twice back-to-back and assert final
@@ -293,6 +309,13 @@ surface to the user instead of a misleading second failure.
 
 Then update `AGENTS.md` (fork section): "state is written by client, event, cli
 and streaming", link the glossary/ADR, and the `// FORK:` convention.
+
+Checklist:
+- [ ] `AGENTS.md` module table: add `client/player_plan.rs`, `client/player_queue.rs`,
+      `event/key_resolver.rs`, `state/test_support.rs`.
+- [ ] `AGENTS.md` concurrency-model section: player requests (TUI, media control, CLI
+      with a running app) run one at a time in `player_queue`. Every other
+      `ClientRequest` still gets its own task.
 
 ---
 
