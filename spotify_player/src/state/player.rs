@@ -111,43 +111,44 @@ impl PlayerState {
         resync_optimistic: bool,
         fetched_at: std::time::Instant,
     ) -> RemoteUpdate {
-        let prev_item = ItemIdentity::of(self.currently_playing());
-        let progress = ProgressAnchor {
-            position: playback.as_ref().and_then(|p| p.progress),
-            at: fetched_at,
-            playing: playback.as_ref().is_some_and(|p| p.is_playing),
-        };
-        self.remote = Some(RemoteFetch { playback, progress });
-        let curr_item = ItemIdentity::of(self.currently_playing());
-        let new_item = curr_item.is_some() && prev_item != curr_item;
-        let update = if new_item {
-            RemoteUpdate::NewItem
-        } else {
-            RemoteUpdate::NotNewItem
-        };
+        self.update(fetched_at, |state| {
+            let prev_item = ItemIdentity::of(state.currently_playing());
+            let progress = ProgressAnchor {
+                position: playback.as_ref().and_then(|p| p.progress),
+                at: fetched_at,
+                playing: playback.as_ref().is_some_and(|p| p.is_playing),
+            };
+            state.remote = Some(RemoteFetch { playback, progress });
+            let curr_item = ItemIdentity::of(state.currently_playing());
+            let new_item = curr_item.is_some() && prev_item != curr_item;
 
-        let stale = match (&self.optimistic, self.remote_playback()) {
-            (Some(bp), Some(p)) => bp.device_id != p.device.id || new_item,
-            (None, None) => false,
-            _ => true,
-        };
-        if resync_optimistic || stale {
-            let previous = self.optimistic.take();
-            self.optimistic = self.remote_playback().map(|p| {
-                let mut playback = PlaybackMetadata::from_playback(p);
-                if let Some(previous) = previous {
-                    if let Some(volume) = previous.mute_state {
-                        playback.volume = Some(volume);
+            let stale = match (&state.optimistic, state.remote_playback()) {
+                (Some(bp), Some(p)) => bp.device_id != p.device.id || new_item,
+                (None, None) => false,
+                _ => true,
+            };
+            if resync_optimistic || stale {
+                let previous = state.optimistic.take();
+                state.optimistic = state.remote_playback().map(|p| {
+                    let mut playback = PlaybackMetadata::from_playback(p);
+                    if let Some(previous) = previous {
+                        if let Some(volume) = previous.mute_state {
+                            playback.volume = Some(volume);
+                        }
+                        playback.mute_state = previous.mute_state;
                     }
-                    playback.mute_state = previous.mute_state;
-                }
-                playback
-            });
-            self.local_play_state_at = None;
-        }
-        self.adopt_remote_play_state_unless_fresh(fetched_at);
-        self.rebase_progress(fetched_at);
-        update
+                    playback
+                });
+                state.local_play_state_at = None;
+            }
+            state.adopt_remote_play_state_unless_fresh(fetched_at);
+
+            if new_item {
+                RemoteUpdate::NewItem
+            } else {
+                RemoteUpdate::NotNewItem
+            }
+        })
     }
 
     /// Applies a player request's outcome to the optimistic snapshot. A patch is dropped
@@ -157,21 +158,17 @@ impl PlayerState {
     }
 
     fn apply_buffer_update_at(&mut self, update: BufferUpdate, now: std::time::Instant) {
-        match update {
-            BufferUpdate::Clear => {
-                self.optimistic = None;
-                self.local_play_state_at = None;
-            }
+        self.update(now, |state| match update {
+            BufferUpdate::Clear => state.clear_optimistic(),
             BufferUpdate::Patch(patch) => {
-                if let Some(playback) = self.optimistic.as_mut() {
+                if let Some(playback) = state.optimistic.as_mut() {
                     patch.apply(playback);
                     if patch.is_playing.is_some() {
-                        self.local_play_state_at = Some(now);
+                        state.local_play_state_at = Some(now);
                     }
                 }
             }
-        }
-        self.rebase_progress(now);
+        });
     }
 
     /// Records a play/pause reported by the integrated player; a no-op without a snapshot.
@@ -182,11 +179,12 @@ impl PlayerState {
 
     #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
     fn set_playing_at(&mut self, is_playing: bool, now: std::time::Instant) {
-        if let Some(playback) = self.optimistic.as_mut() {
-            playback.is_playing = is_playing;
-            self.local_play_state_at = Some(now);
-        }
-        self.rebase_progress(now);
+        self.update(now, |state| {
+            if let Some(playback) = state.optimistic.as_mut() {
+                playback.is_playing = is_playing;
+                state.local_play_state_at = Some(now);
+            }
+        });
     }
 
     /// Drops the optimistic snapshot until the next remote playback rebuilds it.
@@ -195,9 +193,25 @@ impl PlayerState {
     }
 
     fn reset_optimistic_at(&mut self, now: std::time::Instant) {
+        self.update(now, Self::clear_optimistic);
+    }
+
+    /// The only way to change `remote` or `optimistic`: runs `f`, then re-bases the progress
+    /// anchor at `now` on the resulting effective play state. The anchor's `playing` is the
+    /// effective state as of the previous update, so a flip needs no capture beforehand.
+    fn update<R>(&mut self, now: std::time::Instant, f: impl FnOnce(&mut Self) -> R) -> R {
+        let result = f(self);
+        if let Some(playing) = self.effective_is_playing() {
+            if let Some(remote) = self.remote.as_mut() {
+                remote.progress.rebase(playing, now);
+            }
+        }
+        result
+    }
+
+    fn clear_optimistic(&mut self) {
         self.optimistic = None;
         self.local_play_state_at = None;
-        self.rebase_progress(now);
     }
 
     /// Takes the remote `is_playing` into the optimistic snapshot unless a local play/pause
@@ -224,16 +238,6 @@ impl PlayerState {
                 .as_ref()
                 .map_or(remote.is_playing, |p| p.is_playing),
         )
-    }
-
-    /// Re-bases the progress anchor at `now` if the effective play state flipped; call
-    /// after every change to the optimistic snapshot.
-    fn rebase_progress(&mut self, now: std::time::Instant) {
-        if let Some(playing) = self.effective_is_playing() {
-            if let Some(remote) = self.remote.as_mut() {
-                remote.progress.rebase(playing, now);
-            }
-        }
     }
 
     /// The optimistic playback metadata, updated ahead of Spotify to speed up feedback.
