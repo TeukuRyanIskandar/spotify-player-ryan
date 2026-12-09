@@ -34,8 +34,10 @@ pub struct PlayerState {
 /// Whether a remote playback refresh started a new item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteUpdate {
+    /// A different item than before the refresh is playing.
     NewItem,
-    SameItem,
+    /// The same item is playing, or nothing is.
+    NotNewItem,
 }
 
 /// A remote playback fetch and the anchor progress is estimated from.
@@ -102,19 +104,19 @@ impl PlayerState {
         resync_optimistic: bool,
         fetched_at: std::time::Instant,
     ) -> RemoteUpdate {
-        let prev_name = item_name(self.currently_playing());
+        let prev_item = ItemIdentity::of(self.currently_playing());
         let progress = ProgressAnchor {
             position: playback.as_ref().and_then(|p| p.progress),
             at: fetched_at,
             playing: playback.as_ref().is_some_and(|p| p.is_playing),
         };
         self.remote = Some(RemoteFetch { playback, progress });
-        let curr_name = item_name(self.currently_playing());
-        let new_item = prev_name != curr_name && !curr_name.is_empty();
+        let curr_item = ItemIdentity::of(self.currently_playing());
+        let new_item = curr_item.is_some() && prev_item != curr_item;
         let update = if new_item {
             RemoteUpdate::NewItem
         } else {
-            RemoteUpdate::SameItem
+            RemoteUpdate::NotNewItem
         };
 
         let stale = match (&self.optimistic, self.remote_playback()) {
@@ -302,13 +304,28 @@ impl PlayerState {
     }
 }
 
-// FORK: the new-item check upstream did inline in `retrieve_current_playback`; keep while
-// `PlayerState` owns the remote refresh.
-fn item_name(item: Option<&rspotify::model::PlayableItem>) -> String {
-    match item {
-        Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
-        Some(rspotify::model::PlayableItem::Episode(episode)) => episode.name.clone(),
-        Some(rspotify::model::PlayableItem::Unknown(_)) | None => String::new(),
+// FORK: the new-item check upstream did inline in `retrieve_current_playback`, by item name
+// (so consecutive tracks sharing a name never counted as new); keep while `PlayerState`
+// owns the remote refresh.
+/// What tells playing items apart: the URI, or the name for id-less (local) tracks.
+#[derive(PartialEq, Eq)]
+enum ItemIdentity {
+    Uri(String),
+    Name(String),
+}
+
+impl ItemIdentity {
+    /// `None` when there is no item or it is of an unknown type.
+    fn of(item: Option<&rspotify::model::PlayableItem>) -> Option<Self> {
+        use rspotify::prelude::Id;
+        match item? {
+            rspotify::model::PlayableItem::Track(track) => Some(match &track.id {
+                Some(id) => Self::Uri(id.uri()),
+                None => Self::Name(track.name.clone()),
+            }),
+            rspotify::model::PlayableItem::Episode(episode) => Some(Self::Uri(episode.id.uri())),
+            rspotify::model::PlayableItem::Unknown(_) => None,
+        }
     }
 }
 
@@ -649,7 +666,7 @@ mod tests {
 
         let update = player.refresh_remote_playback(None);
 
-        assert_eq!(update, RemoteUpdate::SameItem);
+        assert_eq!(update, RemoteUpdate::NotNewItem);
         assert!(!player.awaiting_first_fetch());
         assert!(player.remote_playback().is_none());
         assert!(player.current_playback().is_none());
@@ -663,7 +680,7 @@ mod tests {
 
         let update = player.refresh_remote_playback(Some(playing("song")));
 
-        assert_eq!(update, RemoteUpdate::SameItem);
+        assert_eq!(update, RemoteUpdate::NotNewItem);
         assert!(!player.optimistic().expect("optimistic").is_playing);
     }
 
@@ -674,7 +691,7 @@ mod tests {
 
         let update = player.resync_remote_playback(Some(playing("song")));
 
-        assert_eq!(update, RemoteUpdate::SameItem);
+        assert_eq!(update, RemoteUpdate::NotNewItem);
         assert!(player.optimistic().expect("optimistic").is_playing);
     }
 
@@ -698,7 +715,7 @@ mod tests {
 
         let update = player.refresh_remote_playback(Some(on_other_device));
 
-        assert_eq!(update, RemoteUpdate::SameItem);
+        assert_eq!(update, RemoteUpdate::NotNewItem);
         let optimistic = player.optimistic().expect("optimistic");
         assert!(optimistic.is_playing);
         assert_eq!(optimistic.device_id.as_deref(), Some("other"));
@@ -742,26 +759,60 @@ mod tests {
         assert_eq!(optimistic.volume, Some(50));
     }
 
-    #[test]
-    fn next_track_with_the_same_name_is_not_a_new_item() {
-        // Upstream behaviour: a new item is detected by name, so consecutive tracks that
-        // share a name (different ids) count as the same item.
+    fn playing_track(name: &str, id: Option<&str>) -> rspotify::model::CurrentPlaybackContext {
+        playback_context(true, Some(stored_progress()), Some(track(name, id)))
+    }
+
+    /// The update a refresh reports after a synced `first` was paused optimistically,
+    /// and whether the refresh kept that pause (it does unless the item is new).
+    fn refresh_after(
+        first: rspotify::model::CurrentPlaybackContext,
+        next: rspotify::model::CurrentPlaybackContext,
+    ) -> (RemoteUpdate, bool) {
         let mut player = PlayerState::default();
-        player.resync_remote_playback(Some(playback_context(
-            true,
-            Some(stored_progress()),
-            Some(track("song", Some("0000000000000000000001"))),
-        )));
+        player.resync_remote_playback(Some(first));
         player.set_playing(false);
+        let update = player.refresh_remote_playback(Some(next));
+        let kept_pause = !player.optimistic().expect("optimistic").is_playing;
+        (update, kept_pause)
+    }
 
-        let update = player.refresh_remote_playback(Some(playback_context(
-            true,
-            Some(stored_progress()),
-            Some(track("song", Some("0000000000000000000002"))),
-        )));
+    const ID_1: &str = "0000000000000000000001";
+    const ID_2: &str = "0000000000000000000002";
 
-        assert_eq!(update, RemoteUpdate::SameItem);
-        assert!(!player.optimistic().expect("optimistic").is_playing);
+    #[test]
+    fn next_track_with_the_same_name_but_another_id_is_a_new_item() {
+        let (update, kept_pause) = refresh_after(
+            playing_track("song", Some(ID_1)),
+            playing_track("song", Some(ID_2)),
+        );
+
+        assert_eq!(update, RemoteUpdate::NewItem);
+        assert!(!kept_pause);
+    }
+
+    #[test]
+    fn same_track_id_is_not_a_new_item() {
+        let (update, kept_pause) = refresh_after(
+            playing_track("song", Some(ID_1)),
+            playing_track("song (renamed)", Some(ID_1)),
+        );
+
+        assert_eq!(update, RemoteUpdate::NotNewItem);
+        assert!(kept_pause);
+    }
+
+    #[test]
+    fn local_tracks_without_ids_are_told_apart_by_name() {
+        let (update, kept_pause) =
+            refresh_after(playing_track("song", None), playing_track("song", None));
+        assert_eq!(update, RemoteUpdate::NotNewItem);
+        assert!(kept_pause);
+
+        let (update, kept_pause) =
+            refresh_after(playing_track("song", None), playing_track("other", None));
+        assert_eq!(update, RemoteUpdate::NewItem);
+        assert!(!kept_pause);
     }
 
     #[test]

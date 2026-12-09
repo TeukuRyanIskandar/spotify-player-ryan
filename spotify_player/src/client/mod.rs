@@ -1571,7 +1571,7 @@ impl AppClient {
             }
         };
 
-        if update == crate::state::RemoteUpdate::SameItem {
+        if update == crate::state::RemoteUpdate::NotNewItem {
             return Ok(());
         }
         self.handle_new_playback_event(state).await?;
