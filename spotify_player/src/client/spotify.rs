@@ -340,13 +340,11 @@ impl BaseClient for WebApiClient {
 
         match self.primary.api_get(url, payload).await {
             Err(error) => match &self.fallback {
-                Some(fallback) => match Self::fallback_decision(&Method::GET, url, error) {
-                    Ok(status) => {
-                        Self::log_fallback(&Method::GET, url, status);
-                        fallback.api_get(url, payload).await
-                    }
-                    Err(error) => Err(error),
-                },
+                Some(fallback) => {
+                    let status = Self::fallback_decision(&Method::GET, url, error)?;
+                    Self::log_fallback(&Method::GET, url, status);
+                    fallback.api_get(url, payload).await
+                }
                 None => Err(error),
             },
             ok => ok,
@@ -356,13 +354,11 @@ impl BaseClient for WebApiClient {
     async fn api_post(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_post(url, payload).await {
             Err(error) => match &self.fallback {
-                Some(fallback) => match Self::fallback_decision(&Method::POST, url, error) {
-                    Ok(status) => {
-                        Self::log_fallback(&Method::POST, url, status);
-                        fallback.api_post(url, payload).await
-                    }
-                    Err(error) => Err(error),
-                },
+                Some(fallback) => {
+                    let status = Self::fallback_decision(&Method::POST, url, error)?;
+                    Self::log_fallback(&Method::POST, url, status);
+                    fallback.api_post(url, payload).await
+                }
                 None => Err(error),
             },
             ok => ok,
@@ -372,13 +368,11 @@ impl BaseClient for WebApiClient {
     async fn api_put(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_put(url, payload).await {
             Err(error) => match &self.fallback {
-                Some(fallback) => match Self::fallback_decision(&Method::PUT, url, error) {
-                    Ok(status) => {
-                        Self::log_fallback(&Method::PUT, url, status);
-                        fallback.api_put(url, payload).await
-                    }
-                    Err(error) => Err(error),
-                },
+                Some(fallback) => {
+                    let status = Self::fallback_decision(&Method::PUT, url, error)?;
+                    Self::log_fallback(&Method::PUT, url, status);
+                    fallback.api_put(url, payload).await
+                }
                 None => Err(error),
             },
             ok => ok,
@@ -388,13 +382,11 @@ impl BaseClient for WebApiClient {
     async fn api_delete(&self, url: &str, payload: &Value) -> ClientResult<String> {
         match self.primary.api_delete(url, payload).await {
             Err(error) => match &self.fallback {
-                Some(fallback) => match Self::fallback_decision(&Method::DELETE, url, error) {
-                    Ok(status) => {
-                        Self::log_fallback(&Method::DELETE, url, status);
-                        fallback.api_delete(url, payload).await
-                    }
-                    Err(error) => Err(error),
-                },
+                Some(fallback) => {
+                    let status = Self::fallback_decision(&Method::DELETE, url, error)?;
+                    Self::log_fallback(&Method::DELETE, url, status);
+                    fallback.api_delete(url, payload).await
+                }
                 None => Err(error),
             },
             ok => ok,
@@ -538,7 +530,8 @@ mod tests {
             Some(client(&fallback_server, true).await),
         );
 
-        assert!(client.api_get("test", &Query::new()).await.is_err());
+        let err = client.api_get("test", &Query::new()).await.unwrap_err();
+        assert_eq!(error_status(&err), Some(StatusCode::INTERNAL_SERVER_ERROR));
     }
 
     #[tokio::test]
