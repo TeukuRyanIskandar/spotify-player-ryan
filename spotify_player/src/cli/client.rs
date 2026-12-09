@@ -433,17 +433,20 @@ async fn handle_playback_request(
         Command::Shuffle => PlayerRequest::Shuffle,
         Command::Repeat => PlayerRequest::Repeat,
         Command::Volume { percent, is_offset } => {
-            let volume = playback
+            // FORK: upstream binds the volume and sends `--offset` as an absolute volume computed
+            // from the snapshot; the check stays for its errors. Keep while `player_queue` exists.
+            playback
                 .as_ref()
                 .context("no active playback found!")?
                 .volume
                 .context("playback has no volume!")?;
-            let percent = if is_offset {
-                std::cmp::max(0, (volume as i8) + percent)
+            if is_offset {
+                PlayerRequest::VolumeChange {
+                    offset: i32::from(percent),
+                }
             } else {
-                percent
-            };
-            PlayerRequest::Volume(percent.try_into()?)
+                PlayerRequest::Volume(percent.try_into()?)
+            }
         }
         Command::Seek(position_offset_ms) => {
             // Playback's progress cannot be computed trivially without knowing the `playback` variable in

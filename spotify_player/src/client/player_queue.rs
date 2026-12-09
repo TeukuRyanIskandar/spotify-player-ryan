@@ -241,6 +241,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn back_to_back_volume_changes_accumulate() {
+        let state = state_with(Some(playing()));
+        let api = RecordingApi::default();
+
+        let offset = |offset| PlayerRequest::VolumeChange { offset };
+        run(&api, &state, vec![offset(5), offset(5), offset(5)]).await;
+
+        let calls = api.calls();
+        assert!(
+            matches!(
+                &calls[..],
+                [
+                    (PlayerApiCall::Volume(45), _),
+                    (PlayerApiCall::Volume(50), _),
+                    (PlayerApiCall::Volume(55), _)
+                ]
+            ),
+            "{calls:?}"
+        );
+        assert_eq!(buffered(&state).unwrap().volume, Some(55));
+    }
+
+    #[tokio::test]
     async fn concurrent_is_playing_write_survives_a_volume_request() {
         let state = state_with(Some(playing()));
         let api = RecordingApi::with_hook({
