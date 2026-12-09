@@ -20,7 +20,8 @@ The local overlay of playback settings (device, volume, play/pause, repeat, shuf
 mute) that a Player Request is assumed to have changed before the next fetch confirms
 it. The player shows Remote Playback with this overlay applied.
 Code name: `PlaybackMetadata` (upstream name, kept for sync), held in
-`PlayerState`'s `optimistic` field.
+`PlayerState`'s `optimistic` field; `retrieve_current_playback`'s
+`reset_buffered_playback` parameter (upstream name, kept for sync) resyncs it.
 _Avoid_: buffered playback, buffer, playback metadata
 
 **Optimistic Update**:

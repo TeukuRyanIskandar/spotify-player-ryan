@@ -527,16 +527,20 @@ Done (one commit each, compiler-driven):
   `player_queue`, fork-added lines of `state/player.rs`).
 - `PlayerState::apply_buffer_update(_at)` → `apply_optimistic_update(_at)` (fork-added).
 - `Plan.buffer` → `Plan.optimistic` (`player_plan`, `player_queue`).
-- `retrieve_current_playback`'s `reset_buffered_playback` → `resync_optimistic`, and the
-  "reset the buffered playback" comment above `reset_optimistic()` in `client/mod.rs`.
-  Both lines are upstream lines, but each sits in a hunk the fork already rewrote, so any
-  upstream edit there conflicts already; the rename adds no new conflict surface.
 - "buffer"/"buffered" wording → "optimistic" in comments, doc comments and test names in
   `player_queue` (incl. the `buffered` test helper, now `optimistic`), `player_plan`,
-  `client/request.rs` (FORK comment), `cli/client.rs` (fork-diverged line) and
-  `PlayerState::current_playback`'s doc (`state/player.rs`: +919/−34 vs upstream,
-  2 upstream commits since 2025-12). The two FORK comments that name upstream's own
-  `buffered_playback` field keep that name.
+  `client/request.rs` (FORK comment) and `cli/client.rs` (fork-diverged line). The two
+  FORK comments that name upstream's own `buffered_playback` field keep that name.
+
+Reverted after review: `retrieve_current_playback`'s `reset_buffered_playback` →
+`resync_optimistic`, the "reset the buffered playback" comment above `reset_optimistic()`
+in `client/mod.rs`, and `PlayerState::current_playback`'s `# Note` doc in
+`state/player.rs`. These lines were identical to upstream before this branch, so they
+are back to upstream's text (and `client/mod.rs`'s diff vs upstream matches `master`'s)
+to keep AGENTS.md's "leave upstream names alone" rule exception-free. The glossary
+records `reset_buffered_playback` as an upstream name kept for sync. For scale,
+`state/player.rs` is +919/−34 vs `upstream-reviewed`, with 2 upstream commits since
+2025-12.
 - Extra, not in the list above: `fallback_policy::route`'s `primary`/`fallback` params →
   `app_client`/`ncspot` (fork-owned), so the fork module uses the glossary's
   App Client ID / ncspot Client ID terms while `WebApiClient` keeps upstream's.
