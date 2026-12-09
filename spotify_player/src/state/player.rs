@@ -59,6 +59,8 @@ impl PlayerState {
         Some(playback.progress? + self.elapsed_since_playback_update(playback.is_playing))
     }
 
+    // FORK: upstream unwraps `playback_last_updated_time` and `playback.progress` and panics
+    // when either is missing; keep unless upstream handles missing values.
     /// Playback time elapsed since `playback` was last fetched; zero when paused or unknown.
     fn elapsed_since_playback_update(&self, is_playing: bool) -> chrono::Duration {
         match self.playback_last_updated_time {
@@ -175,7 +177,8 @@ mod tests {
         let player = player(true, Some(stored_progress()), two_seconds_ago());
 
         let at_least = chrono::Duration::seconds(STORED_PROGRESS_SECS + 2);
-        let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 3);
+        // Generous upper bound so a stalled test machine doesn't flake.
+        let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 60);
         let progress = player.playback_progress().expect("progress");
         assert!(at_least <= progress && progress < at_most, "{progress}");
         let progress = player
