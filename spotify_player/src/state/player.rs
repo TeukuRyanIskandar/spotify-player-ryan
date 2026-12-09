@@ -11,8 +11,9 @@ pub struct PlayerState {
     pub devices: Vec<Device>,
 
     // FORK: upstream exposes `playback`, `playback_last_updated_time` and `buffered_playback`
-    // as public fields; the fork keeps them private behind the methods below (architecture
-    // plan Phase 5a). Keep while the fork owns `PlayerState`'s playback interface.
+    // as public fields; the fork keeps them private behind the methods below and adds
+    // `local_play_state_at` (architecture plan Phase 5a). Keep while the fork owns
+    // `PlayerState`'s playback interface.
     /// The last successful remote fetch; `None` until the first one.
     remote: Option<RemoteFetch>,
     /// Playback metadata updated ahead of Spotify to speed up feedback.
@@ -35,7 +36,7 @@ pub struct PlayerState {
 // FORK: everything from here to `impl PlayerState` (the grace window, `RemoteUpdate`,
 // `RemoteFetch`, `ProgressAnchor`) backs the private playback fields above; keep with them.
 /// How long a local play/pause outranks a fetch that disagrees: Spotify's state can lag a
-/// just-sent command, and `update_playback_non_blocking` refetches 1s and 3s after it.
+/// just-sent command, and the client's follow-up refetches reconcile it after the window.
 const LOCAL_PLAY_STATE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Whether a remote playback refresh started a new item.
@@ -55,7 +56,8 @@ struct RemoteFetch {
     progress: ProgressAnchor,
 }
 
-/// A known progress at an instant, and whether playback has advanced since then.
+/// A known progress at an instant, and whether playback has advanced since then. Set from
+/// each fetch, re-based on every effective play/pause flip.
 #[derive(Debug)]
 struct ProgressAnchor {
     position: Option<chrono::Duration>,
@@ -86,8 +88,8 @@ impl ProgressAnchor {
 impl PlayerState {
     // FORK: the writers below, through `effective_is_playing`, replace upstream's direct
     // writes to the public playback fields (`client/mod.rs`, `cli/client.rs`,
-    // `streaming.rs`); every snapshot change goes through `update`. Keep while the fork
-    // owns `PlayerState`'s playback interface.
+    // `streaming.rs`); by convention, every snapshot change goes through `update`. Keep
+    // while the fork owns `PlayerState`'s playback interface.
     /// Stores a fetched remote playback (`None`: nothing is playing) and reports whether a
     /// new item started. A device or item change rebuilds the optimistic snapshot, keeping
     /// any mute; otherwise the snapshot takes the remote `is_playing` unless a local
@@ -198,11 +200,12 @@ impl PlayerState {
         self.update(now, Self::clear_optimistic);
     }
 
-    /// The only way to change `remote` or `optimistic`: runs `f`, then re-bases the progress
-    /// anchor at `now` on the resulting effective play state. The anchor's `playing` is the
-    /// effective state as of the previous update, so a flip needs no capture beforehand.
+    /// Runs `f`, then re-bases the progress anchor at `now` on the resulting effective play
+    /// state. By convention, all writes to `remote` and `optimistic` go through `update`.
     fn update<R>(&mut self, now: std::time::Instant, f: impl FnOnce(&mut Self) -> R) -> R {
         let result = f(self);
+        // The anchor's `playing` is the effective state as of the previous update, so a flip
+        // needs no capture before `f` runs.
         if let Some(playing) = self.effective_is_playing() {
             if let Some(remote) = self.remote.as_mut() {
                 remote.progress.rebase(playing, now);
@@ -218,6 +221,11 @@ impl PlayerState {
 
     /// Takes the remote `is_playing` into the optimistic snapshot unless a local play/pause
     /// is younger than [`LOCAL_PLAY_STATE_GRACE`] (the fetch may predate it).
+    ///
+    /// Known limitation (accepted: rare and self-correcting): grace is measured from when
+    /// the fetch result is stored, not when the request was sent. A GET sent before a local
+    /// pause whose response lands more than the grace window later briefly re-adopts the
+    /// stale state until the next refetch.
     fn adopt_remote_play_state_unless_fresh(&mut self, now: std::time::Instant) {
         let fresh = self
             .local_play_state_at

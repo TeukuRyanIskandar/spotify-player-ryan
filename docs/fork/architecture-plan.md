@@ -328,16 +328,22 @@ pub struct PlayerState {
     pub devices, pub queue, pub currently_playing_tracks_id, pub custom_queue, // unchanged
     remote: Option<RemoteFetch>,            // None until the first successful fetch
     optimistic: Option<PlaybackMetadata>,   // was `buffered_playback`
+    local_play_state_at: Option<Instant>,   // when the optimistic `is_playing` was last
+                                            // set locally; None if it came from a fetch
 }
+/// How long a local play/pause outranks a fetch that disagrees.
+const LOCAL_PLAY_STATE_GRACE: Duration = 2s;
 struct RemoteFetch { playback: Option<CurrentPlaybackContext>, progress: ProgressAnchor }
-/// Reset by each fetch; re-based whenever the effective `is_playing` flips.
+/// Set from each fetch, re-based on every effective play/pause flip.
 struct ProgressAnchor { position: Option<Duration>, at: Instant, playing: bool }
 
 pub enum RemoteUpdate { NewItem, NotNewItem }   // new item: URI differs (name if id-less)
 
 // Writers
 /// Store a fetch; rebuild the optimistic snapshot on device or item change, or when only
-/// one of the two exists (resync: always), carrying mute + restore volume over.
+/// one of the two exists (resync: always), carrying mute + restore volume over. Otherwise
+/// keep it, but adopt the remote `is_playing` once the last local play/pause is older than
+/// `LOCAL_PLAY_STATE_GRACE`.
 pub fn refresh_remote_playback(&mut self, Option<CurrentPlaybackContext>) -> RemoteUpdate;
 pub fn resync_remote_playback(&mut self, Option<CurrentPlaybackContext>) -> RemoteUpdate;
 pub fn apply_buffer_update(&mut self, BufferUpdate);  // Clear, or patch if a snapshot exists
@@ -375,8 +381,8 @@ Differences from the plan:
 - Writers migrated (one commit each where practical): `client/mod.rs`
   `retrieve_current_playback` (refresh) and `initialize_playback` (reconnect reset);
   `client/player_queue.rs` `handle_player_request`; `streaming.rs` Playing/Paused.
-- Tests: 15 new pure `PlayerState` tests (overlay precedence, `set_playing` with/without
-  a snapshot, patch on Some/None, `Clear`, reset, first fetch seeds the snapshot, `None`
+- Tests: pure `PlayerState` tests (35 in `state/player.rs` after the review fixes below;
+  covering overlay precedence, `set_playing` with/without a snapshot, patch on Some/None, `Clear`, reset, first fetch seeds the snapshot, `None`
   clears it but ends the wait, same item/device keeps it, resync/new item/device change
   rebuild it, mute restore volume kept, no mute takes the remote volume). Progress tests
   use private `*_at(.., Instant)` seams (`set_remote_playback_at`, `set_playing_at`,
@@ -397,7 +403,10 @@ Review fixes (same branch, after the landed shape above):
    callers no longer need `let _ =`. Behaviour unchanged.
 3. Progress drift fix: progress is a `ProgressAnchor` (position, instant, playing) reset
    by each fetch and re-based whenever the effective `is_playing` (optimistic if any,
-   else remote) flips, so only time spent playing counts.
+   else remote) flips, so only time spent playing counts. A first attempt (3e7ff89)
+   applied the current optimistic `is_playing` to the whole interval since the last
+   fetch, which, with `playback_refresh_duration_in_ms = 0`, jumped progress forward by a
+   long pause on resume and snapped it back on a late pause; the re-based anchor replaced it.
 4. `ui/playback.rs` no longer panics when Spotify reports a playing item without a
    progress; the bar renders at 0. Its render test uses a test-only
    `config::init_default_config_for_test()`.
@@ -414,10 +423,14 @@ Review fixes (same branch, after the landed shape above):
    then snapped back on every fetch; media control reported the stale state). The
    snapshot now records when its `is_playing` was last set locally (a patch setting it,
    or `set_playing`); a refresh adopts the remote `is_playing` unless that change is
-   younger than `LOCAL_PLAY_STATE_GRACE` (2s). The +3s refetch of
-   `update_playback_non_blocking` reconciles a command Spotify hadn't applied yet.
-9. Every change to `remote`/`optimistic` goes through a private `update(now, f)` that
-   runs `f` and then re-bases the anchor, so no writer can skip the re-base.
+   younger than `LOCAL_PLAY_STATE_GRACE` (2s). The client's follow-up refetches reconcile
+   a command Spotify hadn't applied yet. Known limitation (accepted: rare and
+   self-correcting): grace is measured from when a fetch result is stored, not when the
+   request was sent, so a GET sent before a local pause whose response lands more than 2s
+   later briefly re-adopts the stale state until the next refetch.
+9. By convention, all writes to `remote`/`optimistic` go through a private
+   `update(now, f)` that runs `f` and then re-bases the anchor, so writers don't each
+   have to remember the re-base.
 
 ### 5b. Remove `Deref` from `AppClient` + split `client/mod.rs` (R7) (M–L)
 
