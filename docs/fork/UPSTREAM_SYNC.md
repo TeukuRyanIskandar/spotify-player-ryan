@@ -13,17 +13,32 @@ git config rerere.enabled true
 `rerere` records how each conflict was resolved and replays it the next time the same
 conflict appears, so a fork edit only has to be re-resolved once.
 
-## Current policy: merge
+## Current policy: cherry-pick
 
-Until Phase 4 of `architecture-plan.md` lands, sync by merging upstream wholesale:
+Phase 4 of `architecture-plan.md` has landed and Phase 5 diverges the fork structurally,
+so wholesale merges are no longer cheap. From tag `fork-diverge-1` (on `master`, the
+last point where upstream was merged), sync by reviewing upstream commits and
+cherry-picking only wanted fixes:
 
 ```sh
 git switch master
 git pull --ff-only origin master
 git fetch upstream
 git switch -c chore/upstream-sync-$(date +%Y%m%d)
-git merge upstream/master
+# Upstream commits since the last reviewed one (first sync: since `fork-diverge-1`):
+git log --oneline --no-merges --reverse fork-diverge-1..upstream/master
+git cherry-pick -x <sha>...
 ```
+
+- `-x` records `(cherry picked from commit <sha>)` in each message, so
+  `git log --grep "cherry picked from"` lists what has been taken.
+- Cherry-picked commits get new SHAs, so the range above never shrinks on its own.
+  Record the last reviewed upstream SHA in the sync branch's merge message and start the
+  next review from it (`<last-reviewed-sha>..upstream/master`).
+- Skip upstream commits that only touch code the fork has replaced; port the fix by hand
+  instead if it still applies (e.g. a fallback rule change goes into
+  `fallback_policy::decide`).
+- Resolve conflicts and re-verify touch points as below, then run the checks.
 
 ### Resolving conflicts
 
@@ -38,6 +53,9 @@ git merge upstream/master
   re-resolves the whole set. Rerun the checks below afterwards.
 - **Other files**: keep the fork side of every `FORK:`-marked hunk unless upstream has
   made it obsolete (see the revert conditions in each marker).
+
+With cherry-picks, `Cargo.lock` conflicts are rarer: take a dependency bump only when the
+fix needs it, and re-resolve the patched crates the same way.
 
 ### Re-verify fork touch points
 
@@ -59,7 +77,8 @@ Fork deltas without markers (Markdown, so marked here instead):
 `spotify_player/src/client/spotify.rs` keeps only marked hooks into that fork-owned
 module: the rspotify import (upstream's `fallback_status` dropped), the
 `fallback_policy` import, one `fallback_policy::route` call in each of
-`api_get/post/put/delete`, and the nested `fallback_routing` test module. If upstream
+`api_get/post/put/delete`, the test helper `client` made `pub(super)`, and one
+`#[path]` mod declaration including the fork-owned `fallback_routing_tests.rs`. If upstream
 changes those `api_*` arms, keep the `route` calls; if upstream changes its own
 fallback rule, port the change into `fallback_policy::decide`, not `spotify.rs`.
 
@@ -80,12 +99,19 @@ cargo clippy --all-targets --no-default-features --features rodio-backend,media-
 cargo clippy --no-default-features -- -D warnings
 ```
 
-## After Phase 4: cherry-pick
+## Historical policy (fallback): merge
 
-Once Phase 4 is done (before starting Phase 5), the fork diverges structurally and
-wholesale merges stop being cheap. Then:
+Until Phase 4 landed, the fork synced by merging upstream wholesale. Use this only if
+a full resync is ever worth the conflicts (e.g. before a large upstream refactor that
+cherry-picks can't follow), and expect Phase 5's changes to conflict:
 
-1. Tag the switch point: `git tag fork-diverge-1`.
-2. Review new upstream commits: `git log --oneline master..upstream/master`.
-3. Take only wanted fixes with `git cherry-pick -x <sha>`.
-4. Update this file to make cherry-pick the current policy.
+```sh
+git switch master
+git pull --ff-only origin master
+git fetch upstream
+git switch -c chore/upstream-sync-$(date +%Y%m%d)
+git merge upstream/master
+```
+
+Resolve conflicts, re-verify touch points and run the checks as above. After such a
+merge, cherry-pick reviews start from the merged upstream commit.

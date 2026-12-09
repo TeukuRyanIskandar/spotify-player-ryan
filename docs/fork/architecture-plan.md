@@ -247,8 +247,10 @@ enum Reason { ServerErrorOnMutation, NotRetryable, PlayerError, PlayerCommand }
 fn decide(method: &Method, url: &str, status: StatusCode, body: Option<&ErrorBody>)
     -> FallbackDecision;
 /// Unwraps the `ClientError`, reads the body of 4xx responses only, applies `decide`
-/// and logs; `Ok` => retry, `Err` => the error to return (body still readable).
-async fn evaluate(method: &Method, url: &str, error: ClientError) -> Result<(), ClientError>;
+/// and logs.
+async fn evaluate(method: &Method, url: &str, error: ClientError) -> Outcome;
+/// `Return`'s status error still has a readable body.
+enum Outcome { RetryWithNcspot, Return(ClientError) }
 ```
 Differences from the plan:
 - `route` is a generic free function in the fork module, not a `WebApiClient` method,
@@ -258,27 +260,45 @@ Differences from the plan:
   `route` is a plain `async fn` called from inside the `#[maybe_async]` impl. A
   `macro_rules!` helper wasn't needed. (If the fork ever enables rspotify's sync mode,
   `route` needs a sync twin.)
-- `evaluate` also logs and returns `()`, so `FallbackDecision` and `ErrorBody` stay private.
+- `evaluate` also logs and returns an `Outcome` (first landed as `Result<(), ClientError>`
+  with `Ok` meaning retry; renamed in review), so `FallbackDecision` and `ErrorBody` stay
+  private. The policy rules are written down once, on `decide`'s doc.
 - `spotify.rs` was reset to upstream and then given only the marked hooks: the
   rspotify import (drops `HttpError`/`ClientError`, used only by upstream's removed
-  `fallback_status`), the module import, four `route` calls, and a nested
-  `fallback_routing` test module. The ncspot-only GET shortcut is upstream's and stays
+  `fallback_status`), the module import, four `route` calls, and (after review) one
+  `#[cfg(test)] #[path = "fallback_routing_tests.rs"] mod fallback_routing;` plus a
+  `pub(super)` on the tests' `client` helper. The routing tests first landed nested in
+  `spotify.rs`; moving them to the fork-owned `client/fallback_routing_tests.rs` cut
+  `git diff upstream/master --stat -- spotify_player/src/client/spotify.rs` from
+  259 lines (196+, 63-) to 119 (55+, 64-). A `#[path]` inside the inline `tests` module
+  would resolve under a nonexistent `client/spotify/tests/` directory, hence the top-level
+  mod and the `pub(super)`. The ncspot-only GET shortcut is upstream's and stays
   in `api_get`. Upstream's 7 tests are back to upstream's text (`server_error_does_not_use_fallback`
   again only asserts `is_err`; `decide` covers the 500 status).
-- Tests: 21 → 23 for this area. In `spotify.rs`, upstream's 7 plus 5 routing tests
+- Tests: 21 → 26 for this area. In `spotify.rs`, upstream's 7. In
+  `fallback_routing_tests.rs`, 8 end-to-end routing tests through `WebApiClient`
   (gateway GET falls back, 503 on POST/PUT/DELETE doesn't, a 4xx player command doesn't,
-  the fallback's 503 is returned, no fallback client). In `fallback_policy.rs`, 8 `decide`
+  the fallback's 503 is returned, no fallback client; added in review: a primary 500
+  returns status 500 with no fallback call, a player error reason on a `me/player`
+  mutation returns with its body readable and no fallback call, a 429 with
+  `retry-after: 0` on `PUT me/player/play` falls back once). In `fallback_policy.rs`, 8 `decide`
   tests covering every former wiremock policy case and all 19 rows of the old
   classification table, plus 3 `evaluate` tests (non-HTTP error returned, 4xx body parsed,
   returned response body still readable) that need no mock server.
+- Error-path refresh (landed with this branch, a Phase 3 follow-up):
+  `run_player_queue` now calls `on_handled` after a failed request too, not only after
+  success or a panic. A multi-call plan (`StartPlayback` then `Shuffle`) can fail after
+  its first call took effect, leaving the buffer stale. Tested with a fake `PlayerApi`
+  that fails the second call.
 
 ---
 
 ## Phase 5: Deeper refactors (R4, R7). Switch sync mode first.
 
-Before starting: record in `docs/fork/UPSTREAM_SYNC.md` that sync changes from
-`git merge upstream/master` to reviewing upstream commits and
-`git cherry-pick -x` only wanted fixes. Tag the switch point (`fork-diverge-1`).
+Switch done: `docs/fork/UPSTREAM_SYNC.md` now makes reviewing upstream commits and
+`git cherry-pick -x` of wanted fixes the current policy, starting from tag
+`fork-diverge-1` on `master` (created after the Phase 4 branch merges). The old merge
+procedure stays there as a historical fallback.
 
 ### 5a. `PlayerState` mutation interface (R4) (M)
 
