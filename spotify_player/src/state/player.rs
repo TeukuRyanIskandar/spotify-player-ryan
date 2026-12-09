@@ -32,11 +32,12 @@ pub struct PlayerState {
     pub custom_queue: Option<CustomQueue>,
 }
 
+// FORK: everything from here to `impl PlayerState` (the grace window, `RemoteUpdate`,
+// `RemoteFetch`, `ProgressAnchor`) backs the private playback fields above; keep with them.
 /// How long a local play/pause outranks a fetch that disagrees: Spotify's state can lag a
 /// just-sent command, and `update_playback_non_blocking` refetches 1s and 3s after it.
 const LOCAL_PLAY_STATE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-// FORK: `RemoteUpdate` and `RemoteFetch` back the private playback fields above; keep with them.
 /// Whether a remote playback refresh started a new item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteUpdate {
@@ -54,9 +55,7 @@ struct RemoteFetch {
     progress: ProgressAnchor,
 }
 
-/// A known progress at an instant, and whether playback has advanced since then. Set from
-/// each remote fetch and re-based whenever the effective play state flips, so time spent
-/// paused is never counted as played (or the reverse).
+/// A known progress at an instant, and whether playback has advanced since then.
 #[derive(Debug)]
 struct ProgressAnchor {
     position: Option<chrono::Duration>,
@@ -85,10 +84,13 @@ impl ProgressAnchor {
 }
 
 impl PlayerState {
-    /// Stores a freshly fetched remote playback (`None`: nothing is playing) and reports
-    /// whether a new item started. The optimistic snapshot is rebuilt from it on a device or
-    /// item change (a mute and its restore volume survive, since Spotify doesn't report
-    /// them); otherwise it is kept, but takes the remote `is_playing` unless a local
+    // FORK: the writers below, through `effective_is_playing`, replace upstream's direct
+    // writes to the public playback fields (`client/mod.rs`, `cli/client.rs`,
+    // `streaming.rs`); every snapshot change goes through `update`. Keep while the fork
+    // owns `PlayerState`'s playback interface.
+    /// Stores a fetched remote playback (`None`: nothing is playing) and reports whether a
+    /// new item started. A device or item change rebuilds the optimistic snapshot, keeping
+    /// any mute; otherwise the snapshot takes the remote `is_playing` unless a local
     /// play/pause is younger than [`LOCAL_PLAY_STATE_GRACE`].
     pub fn refresh_remote_playback(
         &mut self,
@@ -264,6 +266,8 @@ impl PlayerState {
         self.current_playback_at(std::time::Instant::now())
     }
 
+    // FORK: progress comes from the anchor via `playback_progress_at`; upstream estimated it
+    // inline from the remote `is_playing` and unwrapped the update time. Keep with the anchor.
     fn current_playback_at(
         &self,
         now: std::time::Instant,
@@ -300,9 +304,8 @@ impl PlayerState {
     }
 
     fn playback_progress_at(&self, now: std::time::Instant) -> Option<chrono::Duration> {
-        let remote = self.remote.as_ref()?;
-        remote.playback.as_ref()?;
-        remote.progress.progress_at(now)
+        // A fetch with nothing playing leaves the anchor without a position.
+        self.remote.as_ref()?.progress.progress_at(now)
     }
 
     pub fn playing_context_id(&self) -> Option<ContextId> {
@@ -533,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_optimistic_snapshot_falls_back_to_remote_play_state_from_then() {
+    fn clear_falls_back_to_remote_play_state_from_then() {
         let fetched_at = Instant::now();
         let mut player = player(true, Some(stored_progress()), fetched_at);
         player.set_playing_at(false, fetched_at + secs(5));
@@ -544,8 +547,12 @@ mod tests {
             progress_at(&player, fetched_at + secs(601)),
             Some(progress_secs(16))
         );
+    }
 
-        let mut player = self::player(true, Some(stored_progress()), fetched_at);
+    #[test]
+    fn reset_optimistic_falls_back_to_remote_play_state_from_then() {
+        let fetched_at = Instant::now();
+        let mut player = player(true, Some(stored_progress()), fetched_at);
         player.set_playing_at(false, fetched_at + secs(5));
 
         player.reset_optimistic_at(fetched_at + secs(600));
@@ -910,18 +917,25 @@ mod tests {
         playback_context(true, Some(stored_progress()), Some(track(name, id)))
     }
 
-    /// The update a refresh reports after a synced `first` was paused optimistically,
-    /// and whether the refresh kept that pause (it does unless the item is new).
+    /// The outcome of refreshing with `next` right after a synced `first` was paused locally.
+    struct Refreshed {
+        update: RemoteUpdate,
+        /// Whether the local pause survived (it does unless the item is new).
+        kept_pause: bool,
+    }
+
     fn refresh_after(
         first: rspotify::model::CurrentPlaybackContext,
         next: rspotify::model::CurrentPlaybackContext,
-    ) -> (RemoteUpdate, bool) {
+    ) -> Refreshed {
         let mut player = PlayerState::default();
         player.resync_remote_playback(Some(first));
         player.set_playing(false);
         let update = player.refresh_remote_playback(Some(next));
-        let kept_pause = !player.optimistic().expect("optimistic").is_playing;
-        (update, kept_pause)
+        Refreshed {
+            update,
+            kept_pause: !player.optimistic().expect("optimistic").is_playing,
+        }
     }
 
     const ID_1: &str = "0000000000000000000001";
@@ -929,7 +943,7 @@ mod tests {
 
     #[test]
     fn next_track_with_the_same_name_but_another_id_is_a_new_item() {
-        let (update, kept_pause) = refresh_after(
+        let Refreshed { update, kept_pause } = refresh_after(
             playing_track("song", Some(ID_1)),
             playing_track("song", Some(ID_2)),
         );
@@ -940,7 +954,7 @@ mod tests {
 
     #[test]
     fn same_track_id_is_not_a_new_item() {
-        let (update, kept_pause) = refresh_after(
+        let Refreshed { update, kept_pause } = refresh_after(
             playing_track("song", Some(ID_1)),
             playing_track("song (renamed)", Some(ID_1)),
         );
@@ -951,12 +965,12 @@ mod tests {
 
     #[test]
     fn local_tracks_without_ids_are_told_apart_by_name() {
-        let (update, kept_pause) =
+        let Refreshed { update, kept_pause } =
             refresh_after(playing_track("song", None), playing_track("song", None));
         assert_eq!(update, RemoteUpdate::NotNewItem);
         assert!(kept_pause);
 
-        let (update, kept_pause) =
+        let Refreshed { update, kept_pause } =
             refresh_after(playing_track("song", None), playing_track("other", None));
         assert_eq!(update, RemoteUpdate::NewItem);
         assert!(!kept_pause);
