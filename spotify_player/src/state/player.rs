@@ -173,13 +173,19 @@ impl PlayerState {
     }
 
     // FORK: upstream unwraps the update time and `playback.progress` and panics when either
-    // is missing; here the time always exists and a missing progress gives `None`. Keep
-    // unless upstream handles missing values.
-    /// The remote progress, advanced by the time since the fetch while playing.
+    // is missing, and advances by the remote `is_playing` even after an optimistic pause;
+    // here the time always exists, a missing progress gives `None` and the optimistic
+    // `is_playing` wins. Keep unless upstream handles missing values and the overlay.
+    /// The remote progress, advanced by the time since the fetch while playing (as the
+    /// optimistic snapshot reports it, if any).
     pub fn playback_progress(&self) -> Option<chrono::Duration> {
         let remote = self.remote.as_ref()?;
         let playback = remote.playback.as_ref()?;
-        let elapsed = if playback.is_playing {
+        let is_playing = self
+            .optimistic
+            .as_ref()
+            .map_or(playback.is_playing, |p| p.is_playing);
+        let elapsed = if is_playing {
             chrono::Duration::from_std(remote.fetched_at.elapsed()).unwrap_or_default()
         } else {
             chrono::Duration::zero()
@@ -283,6 +289,34 @@ mod tests {
 
         let at_least = chrono::Duration::seconds(STORED_PROGRESS_SECS + 2);
         // Generous upper bound so a stalled test machine doesn't flake.
+        let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 60);
+        let progress = player.playback_progress().expect("progress");
+        assert!(at_least <= progress && progress < at_most, "{progress}");
+        let progress = player
+            .current_playback()
+            .and_then(|p| p.progress)
+            .expect("progress");
+        assert!(at_least <= progress && progress < at_most, "{progress}");
+    }
+
+    #[test]
+    fn optimistic_pause_stops_progress_while_remote_still_plays() {
+        let mut player = player(true, Some(stored_progress()), two_seconds_ago());
+        player.set_playing(false);
+
+        assert_eq!(player.playback_progress(), Some(stored_progress()));
+        assert_eq!(
+            player.current_playback().and_then(|p| p.progress),
+            Some(stored_progress())
+        );
+    }
+
+    #[test]
+    fn optimistic_resume_advances_progress_while_remote_is_paused() {
+        let mut player = player(false, Some(stored_progress()), two_seconds_ago());
+        player.set_playing(true);
+
+        let at_least = chrono::Duration::seconds(STORED_PROGRESS_SECS + 2);
         let at_most = chrono::Duration::seconds(STORED_PROGRESS_SECS + 60);
         let progress = player.playback_progress().expect("progress");
         assert!(at_least <= progress && progress < at_most, "{progress}");
