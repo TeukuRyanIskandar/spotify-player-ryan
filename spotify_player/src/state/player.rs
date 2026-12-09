@@ -1,6 +1,7 @@
 use super::model::{
     AlbumId, ArtistId, ContextId, Device, PlaybackMetadata, PlaylistId, ShowId, TracksId,
 };
+// FORK: optimistic-snapshot updates (fork-owned `state::optimistic`); keep while it exists.
 use super::optimistic::BufferUpdate;
 use super::queue::CustomQueue;
 
@@ -14,7 +15,7 @@ pub struct PlayerState {
     // plan Phase 5a). Keep while the fork owns `PlayerState`'s playback interface.
     /// The last successful remote fetch; `None` until the first one.
     remote: Option<RemoteFetch>,
-    /// A buffered state to speedup the feedback of playback metadata update to user
+    /// Playback metadata updated ahead of Spotify to speed up feedback.
     // Related issue: https://github.com/aome510/spotify-player/issues/109
     optimistic: Option<PlaybackMetadata>,
 
@@ -29,6 +30,7 @@ pub struct PlayerState {
     pub custom_queue: Option<CustomQueue>,
 }
 
+// FORK: `RemoteUpdate` and `RemoteFetch` back the private playback fields above; keep with them.
 /// Whether a remote playback refresh started a new item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteUpdate {
@@ -131,7 +133,6 @@ impl PlayerState {
     }
 
     /// The optimistic playback metadata, updated ahead of Spotify to speed up feedback.
-    // Related issue: https://github.com/aome510/spotify-player/issues/109
     pub fn optimistic(&self) -> Option<&PlaybackMetadata> {
         self.optimistic.as_ref()
     }
@@ -229,6 +230,8 @@ impl PlayerState {
     }
 }
 
+// FORK: the new-item check upstream did inline in `retrieve_current_playback`; keep while
+// `PlayerState` owns the remote refresh.
 fn item_name(item: Option<&rspotify::model::PlayableItem>) -> String {
     match item {
         Some(rspotify::model::PlayableItem::Track(track)) => track.name.clone(),
@@ -237,6 +240,7 @@ fn item_name(item: Option<&rspotify::model::PlayableItem>) -> String {
     }
 }
 
+// FORK: fork-added tests of the `PlayerState` playback interface; keep with it.
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
