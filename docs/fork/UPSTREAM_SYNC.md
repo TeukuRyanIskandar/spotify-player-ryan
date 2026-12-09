@@ -19,6 +19,7 @@ Until Phase 4 of `architecture-plan.md` lands, sync by merging upstream wholesal
 
 ```sh
 git switch master
+git pull --ff-only origin master
 git fetch upstream
 git switch -c chore/upstream-sync-$(date +%Y%m%d)
 git merge upstream/master
@@ -70,7 +71,6 @@ All must pass before merging the sync branch into `master`:
 ```sh
 cargo fmt --all -- --check
 cargo test --no-default-features --features rodio-backend,media-control,image,notify,fzf
-cargo clippy --no-default-features --features rodio-backend,media-control,image,notify,fzf -- -D warnings
 cargo clippy --all-targets --no-default-features --features rodio-backend,media-control,image,notify,fzf -- -D warnings
 cargo clippy --no-default-features -- -D warnings
 ```
