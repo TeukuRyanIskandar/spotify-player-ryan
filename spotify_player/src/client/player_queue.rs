@@ -56,7 +56,7 @@ pub async fn execute_player_request<A: PlayerApi>(
     for call in plan.calls {
         api.execute(call, plan.device_id.as_deref()).await?;
     }
-    Ok(plan.buffer)
+    Ok(plan.optimistic)
 }
 
 /// Handles `requests` sequentially until the channel closes, calling `on_handled` after

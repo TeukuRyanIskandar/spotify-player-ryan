@@ -29,7 +29,7 @@ pub enum PlayerApiCall {
 pub struct Plan {
     pub device_id: Option<String>,
     pub calls: Vec<PlayerApiCall>,
-    pub buffer: OptimisticUpdate,
+    pub optimistic: OptimisticUpdate,
 }
 
 /// Plans `request` against the current playback.
@@ -46,7 +46,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
                     device_id,
                     force_play,
                 }],
-                buffer: OptimisticUpdate::Clear,
+                optimistic: OptimisticUpdate::Clear,
             });
         }
         PlayerRequest::StartPlayback(playback, shuffle) => {
@@ -61,7 +61,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
             return Ok(Plan {
                 device_id,
                 calls,
-                buffer: OptimisticUpdate::Clear,
+                optimistic: OptimisticUpdate::Clear,
             });
         }
         _ => {}
@@ -119,7 +119,7 @@ pub fn plan(request: PlayerRequest, current: Option<&PlaybackMetadata>) -> Resul
     Ok(Plan {
         device_id,
         calls,
-        buffer: OptimisticUpdate::Patch(patch),
+        optimistic: OptimisticUpdate::Patch(patch),
     })
 }
 
@@ -168,7 +168,7 @@ mod tests {
     }
 
     fn patch(plan: &Plan) -> &PlaybackMetadataPatch {
-        match &plan.buffer {
+        match &plan.optimistic {
             OptimisticUpdate::Patch(p) => p,
             OptimisticUpdate::Clear => panic!("expected a patch, got Clear"),
         }
@@ -381,7 +381,7 @@ mod tests {
             &plan.calls[..],
             [PlayerApiCall::Transfer { device_id, force_play: true }] if device_id == "dev-2"
         ));
-        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
+        assert_eq!(plan.optimistic, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
         .unwrap();
         assert_eq!(plan.device_id, None);
         assert!(matches!(plan.calls[..], [PlayerApiCall::Start(_)]));
-        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
+        assert_eq!(plan.optimistic, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -412,7 +412,7 @@ mod tests {
             plan.calls[..],
             [PlayerApiCall::Start(_), PlayerApiCall::Shuffle(true)]
         ));
-        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
+        assert_eq!(plan.optimistic, OptimisticUpdate::Clear);
     }
 
     #[test]
@@ -423,6 +423,6 @@ mod tests {
             plan.calls[..],
             [PlayerApiCall::Start(_), PlayerApiCall::Shuffle(true)]
         ));
-        assert_eq!(plan.buffer, OptimisticUpdate::Clear);
+        assert_eq!(plan.optimistic, OptimisticUpdate::Clear);
     }
 }
