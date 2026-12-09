@@ -358,6 +358,51 @@ mod tests {
     }
 
     #[test]
+    fn spotify_track_after_ended_local_track_refreshes_playback_when_it_ends() {
+        let state = state_with(player_playing(track("local", None), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+        let mut play = |item, progress_secs| {
+            *state.player.write() = player_playing(item, progress_secs);
+            handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+            client_sub
+                .drain()
+                .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+                .count()
+        };
+
+        assert_eq!(play(track("local", None), 180), 1, "local track ended");
+        assert_eq!(play(track("track", Some(TRACK_ID)), 10), 0, "mid-play");
+        assert_eq!(
+            play(track("track", Some(TRACK_ID)), 180),
+            1,
+            "Spotify track ended"
+        );
+        assert_eq!(
+            play(track("track", Some(TRACK_ID)), 180),
+            0,
+            "already refreshed"
+        );
+    }
+
+    #[test]
+    fn spotify_track_ending_right_after_ended_local_track_refreshes_playback() {
+        let state = state_with(player_playing(track("local", None), 180));
+        let (client_pub, client_sub) = flume::unbounded();
+        let mut handler_state = handler_state();
+
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+        *state.player.write() = player_playing(track("track", Some(TRACK_ID)), 180);
+        handle_playback_change_event(&state, &client_pub, &mut handler_state).expect("handled");
+
+        let refreshes = client_sub
+            .drain()
+            .filter(|r| matches!(r, ClientRequest::GetCurrentPlayback))
+            .count();
+        assert_eq!(refreshes, 2);
+    }
+
+    #[test]
     fn queue_head_without_id_triggers_queue_refresh() {
         let mut player = player_playing(track("track", Some(TRACK_ID)), 10);
         player.queue = Some(rspotify::model::CurrentUserQueue {
