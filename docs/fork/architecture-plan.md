@@ -610,7 +610,14 @@ Phase 5 switch, delete module + config option in one commit.
 
 ## Backlog (found during execution)
 
-- Local files never get desktop notifications: `handle_new_playback_event`
-  (`client/mod.rs` ~1758) stops at "missing image" before notifying. Same upstream.
-- Add a test pinning local→Spotify track transition in
-  `handle_playback_change_event` (`ended_playable_uri` re-arms).
+- **Done:** Local files never got desktop notifications: `handle_new_playback_event`
+  (`client/mod.rs`) stopped at "missing image" (or "missing album id") before
+  notifying. Same upstream. The cover URL and cache path now come from the fork-owned
+  `client/cover_image.rs` (`new_playback_cover`, unit-tested); a cover-less item is
+  notified without an icon. The notify enable checks moved into
+  `notify_new_playback_if_enabled` there, shared by both paths, and
+  `notify_new_playback` takes `Option<&Path>` (FORK-marked).
+- **Done:** Tests pin the local→Spotify track transition in
+  `handle_playback_change_event` (`client/handlers.rs`): after a local track ends, a
+  Spotify track's end still sends `GetCurrentPlayback`, whether it plays first or is
+  reported already ended. No bug found.
