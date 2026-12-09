@@ -109,18 +109,31 @@ Branch: `refactor/player-request-plan`
 
 - New `src/client/player_plan.rs` (FORK-owned):
   ```rust
-  pub enum PlayerApiCall { Next, Previous, Resume, Pause, Seek(i64), Repeat(RepeatState),
-                           Shuffle(bool), Volume(u8), Transfer{..}, Start{..}, None }
-  /// Pure: what to call and the optimistic metadata to show afterwards.
-  pub fn plan(req: PlayerRequest, current: Option<PlaybackMetadata>)
-      -> anyhow::Result<(Vec<PlayerApiCall>, Option<PlaybackMetadata>)>;
+  pub enum PlayerApiCall { Next, Previous, Resume, Pause, Seek(chrono::Duration),
+                           Repeat(RepeatState), Shuffle(bool), Volume(u8),
+                           Transfer { device_id: String, force_play: bool }, Start(Playback) }
+  /// Only the fields a request changes, so it can be applied under the write lock
+  /// without clobbering concurrent `is_playing` updates (Phase 3).
+  pub struct PlaybackMetadataPatch { pub is_playing: Option<bool>,
+      pub repeat_state: Option<RepeatState>, pub shuffle_state: Option<bool>,
+      pub volume: Option<u32>, pub mute: Option<MuteChange> }
+  pub enum MuteChange { Mute { restore_volume: u32 }, Unmute }
+  impl PlaybackMetadataPatch { pub fn apply(&self, playback: &mut PlaybackMetadata); }
+  /// `Clear`: Transfer/Start invalidate `buffered_playback` until the next refresh.
+  pub enum BufferUpdate { Clear, Patch(PlaybackMetadataPatch) }
+  pub struct Plan { pub device_id: Option<String>, pub calls: Vec<PlayerApiCall>,
+                    pub buffer: BufferUpdate }
+  /// Pure: what to call (in order, on `device_id`) and how to update the buffer.
+  pub fn plan(req: PlayerRequest, current: Option<&PlaybackMetadata>) -> anyhow::Result<Plan>;
   ```
   `Vec` because `StartPlayback` issues start + shuffle.
-- `AppClient::handle_player_request` (`client/mod.rs:343–449`) becomes:
-  `let (calls, next) = plan(req, playback)?; for c in calls { self.execute(c).await?; } Ok(next)`.
+- `AppClient::handle_player_request` (`client/mod.rs`) keeps its signature for now: it plans,
+  runs each call through a private `execute_player_call`, then returns `None` for
+  `Clear` or the given snapshot with the patch applied. Phase 3 changes the callers.
 - Tests (pure, no network): repeat cycle Off→Track→Context→Off; mute stores volume and
-  unmute restores it; `Volume` clears mute; `Resume` when already playing issues no call;
-  `ResumePause` toggles; non-Transfer/Start request without playback errors.
+  unmute restores it; `Volume` clears mute; `Resume`/`Pause` no-ops issue no call;
+  `ResumePause` toggles; Start re-sends shuffle (override or current); Transfer/Start
+  clear the buffer; non-Transfer/Start request without playback errors; `apply`.
 
 ---
 
@@ -140,10 +153,10 @@ Change:
 2. Inside that task: read `buffered_playback` *at the start of each request* (after
    the previous one finished), `plan`, execute, then write back.
 3. Don't clobber concurrent `is_playing` updates from `streaming.rs:275/284`: write back
-   only the fields the plan changed. Simplest: `plan` returns a
-   `PlaybackMetadataPatch` (Option per field) instead of a full snapshot; apply it
-   under the write lock. (Revisit `plan`'s signature from 2c accordingly; do this in 2c
-   if you decide up front.)
+   only the fields the plan changed. `plan` already returns a `BufferUpdate` (2c):
+   under the write lock, `Clear` sets `buffered_playback = None` and `Patch(p)` runs
+   `p.apply` on the current `buffered_playback` (if any). `handle_player_request`
+   should then return the `BufferUpdate` instead of an `Option<PlaybackMetadata>`.
 4. CLI: `cli::start_socket` (`main.rs:134`) gains a `client_pub` param; when an app
    instance exists, `handle_playback_request` sends `ClientRequest::Player(req)` rather
    than spawning its own task. The no-state (one-shot CLI) path stays synchronous.
